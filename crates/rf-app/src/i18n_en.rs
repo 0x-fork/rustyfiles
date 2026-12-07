@@ -3304,5 +3304,6 @@ pub const EN: &[(&str, &str)] = &[
     ("Dock'taki Başlat düğmesi için özel bir resim seçin (PNG, SVG, ICO, JPG, WebP). Varsayılan 4 kareli logoya dönmek için sıfırlayın.", "Choose a custom image for the Dock's Start button (PNG, SVG, ICO, JPG, WebP). Reset to return to the default 4-square logo."),
     ("Açık camda simgelerin altında gölge", "Shadow under icons on light glass"),
     ("Dock'un camı açık renge döndüğünde beyaz ve açık gri simgeler görünür kalır.", "White and light grey icons stay visible when the Dock's glass turns light."),
+    ("Rahatsız etmeyin", "Do not disturb"),
 ];
 
