@@ -3172,4 +3172,6 @@ pub const EN: &[(&str, &str)] = &[
     ("Ayrıca Dock, Başlat ve masaüstü", "Plus the Dock, Start and desktop"),
     ("Explorer hiç başlamaz", "Explorer doesn't start"),
     ("Anahtarlar bir moda uymuyor", "The switches match no mode"),
+    ("Dock saydamlığı", "Dock opacity"),
+    ("Dock adalarının yoğunluğunu ayarlar (%0 tamamen şeffaf, %100 tam yoğun). Değiştirilmedikçe cam ve düz arka plan varsayılan görünümünü korur.", "Adjusts how opaque the Dock islands are (0% fully clear, 100% dense). Unless changed, both glass and solid background keep their default appearance."),
 ];
