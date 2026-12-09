@@ -488,8 +488,10 @@ fn urgent_image(path: &Path, size: u32, kind: Kind) -> Option<Bgra> {
 }
 
 /// The picture of a worker's request: from our own thumbnail files when they have it (`thumb_disk`), else made as always and,
+/// The picture of a worker's request: from our own thumbnail files when they have it (`thumb_disk`), else made as always and,
 /// when that cost something, written there for next time. Only thumbnails (not plain icons) and only what the disk cache
-/// accepts (a file, not too big); anything wrong with the cache ends in making the picture the old way.
+/// accepts (a file or a folder, not too big); anything wrong with the cache ends in making the picture the old way. A folder's
+/// own picture is kept too (issue 1342).
 ///
 /// A per-file icon (`keep_icon`) is kept too. WHY (the user's PC, 2026-12-11, rustyfiles as the shell): at every sign-in the desktop
 /// asked the shell for all of its 124 shortcuts' icons again, while everything else was starting, and 109 of them still had none
@@ -505,6 +507,9 @@ fn make_or_read(req: &Request) -> Option<Bgra> {
         Kind::Icon if req.keep_icon => 4,
         Kind::Icon => return make(),
     };
+    // a folder is not a file: the shell keeps no picture of it, so a tile of a folder of albums was drawn again on every
+    // visit, 43 ms a tile against 1.7 ms read back (issue 1342)
+    let kind = if req.path.is_dir() { 3 } else { kind };
     let Some((store, key)) = crate::thumb_disk::key_for(&req.path, req.size, req.fit.unwrap_or(0), kind) else { return make() };
     if let Some(b) = crate::thumb_disk::get_safe(&store, &key) {
         if kind == 4 {
