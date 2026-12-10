@@ -71,35 +71,546 @@ impl Render for RecyclePinDrag {
     }
 }
 
-/// Payload while a tab is dragged (reordering).
+/// Payload while a tab is dragged (reordering or detaching).
 #[derive(Clone)]
 struct TabDrag {
     ix: usize,
     title: SharedString,
+    location: Location,
+    icon: L,
+    windows_home: bool,
+    pinned: bool,
+    pill: Size<Pixels>,
 }
 
-/// The tab being dragged, while one is (index in its window): a release outside the window moves it (`Workspace::tab_released_outside`).
-static TAB_DRAGGED: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(-1);
+/// Screen rectangle (device px) of the floating tab drag pill around the screen cursor.
+fn tab_drag_popup_rect(cursor: (i32, i32), cursor_offset: Point<Pixels>, pill: Size<Pixels>, scale: f32) -> rf_win::dock::layout::Rect {
+    let ox = f32::from(cursor_offset.x).clamp(0., f32::from(pill.width));
+    let oy = f32::from(cursor_offset.y).clamp(0., f32::from(pill.height));
+    let x = cursor.0 - (ox * scale).round() as i32;
+    let y = cursor.1 - (oy * scale).round() as i32;
+    let w = (f32::from(pill.width) * scale).ceil().max(1.) as i32;
+    let h = (f32::from(pill.height) * scale).ceil().max(1.) as i32;
+    rf_win::dock::layout::Rect::from_xywh(x, y, w, h)
+}
 
-impl Render for TabDrag {
+/// Floating click-through popup view that renders the dragged tab above and outside any window, matching a real tab.
+struct TabDragPopupView {
+    title: SharedString,
+    icon: L,
+    windows_home: bool,
+    pinned: bool,
+}
+
+impl Render for TabDragPopupView {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
-        // the pointer has left the window: nothing is drawn (the picture stuck at the window's edge, issue 305)
-        let (m, v) = (window.mouse_position(), window.viewport_size());
-        if m.x < px(0.) || m.y < px(0.) || m.x > v.width || m.y > v.height {
-            return div();
-        }
-        div()
+        let leading: AnyElement = if self.windows_home {
+            crate::icons::windows_home_icon(px(14.))
+        } else {
+            Icon::new(self.icon).size(px(14.)).flex_shrink_0().text_color(p.accent).into_any_element()
+        };
+        h_flex()
+            .size_full()
             .px_3()
-            .py_1p5()
+            .gap_2()
+            .items_center()
+            .when(self.pinned, |d| d.px(px(0.)).justify_center())
             .rounded(theme::RADIUS)
             .bg(p.tab_active)
             .border_1()
             .border_color(p.accent)
             .text_sm()
             .text_color(p.text)
-            .shadow_md()
-            .child(self.title.clone())
+            .child(leading)
+            .when(!self.pinned, |d| {
+                d.child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(self.title.clone()))
+            })
+    }
+}
+
+/// Live tab temporarily snapped into another RustyFiles window's tab bar mid-drag.
+struct SnappedTab {
+    hwnd: isize,
+    handle: AnyWindowHandle,
+    ws: WeakEntity<Workspace>,
+    tab_ix: usize,
+    prev_active: usize,
+    scale: f32,
+    /// False when `open_tab` reused an existing singleton tab (Settings / Recycle Bin) instead of inserting one.
+    added: bool,
+    /// Cached target window screen rect `[left, top, right, bottom]` for per-frame midpoint reordering.
+    rect: [i32; 4],
+}
+
+/// Whether `cursor` (device px) is inside a window's top tab bar snap band (`already_snapped` adds hysteresis so small wobble does not tear it out).
+fn tab_bar_snap_hit(cursor: (i32, i32), win_rect: [i32; 4], scale: f32, already_snapped: bool) -> bool {
+    if already_snapped {
+        let pad_x = (16.0 * scale).round() as i32;
+        let pad_top = (16.0 * scale).round() as i32;
+        let pad_bot = (64.0 * scale).round() as i32;
+        cursor.0 >= win_rect[0] - pad_x
+            && cursor.0 < win_rect[2] + pad_x
+            && cursor.1 >= win_rect[1] - pad_top
+            && cursor.1 < win_rect[1] + pad_bot
+    } else {
+        let band_h = (44.0 * scale).round() as i32;
+        cursor.0 >= win_rect[0] && cursor.0 < win_rect[2] && cursor.1 >= win_rect[1] && cursor.1 < win_rect[1] + band_h
+    }
+}
+
+/// Target tab index inside a window's tab bar using its actual rendered tab widths.
+/// When `current_ix` is `Some(cur)`, only swaps with an adjacent neighbor once the cursor crosses that neighbor's midpoint (no oscillation).
+fn tab_snap_slot_from_widths(rel_x_logical: f32, widths: &[f32], current_ix: Option<usize>, pinned_count: usize, scroll_x: f32) -> usize {
+    const TAB_GAP: f32 = 4.0;
+    let start_x = 12.0 + TITLEBAR_LEAD + 4.0 + scroll_x;
+    if widths.is_empty() {
+        return pinned_count;
+    }
+    let mut lefts = Vec::with_capacity(widths.len());
+    let mut x = start_x;
+    for &w in widths {
+        lefts.push(x);
+        x += w + TAB_GAP;
+    }
+    if let Some(cur) = current_ix {
+        let cur = cur.min(widths.len() - 1);
+        if cur > pinned_count && rel_x_logical < lefts[cur - 1] + widths[cur - 1] * 0.5 {
+            return cur - 1;
+        }
+        if cur + 1 < widths.len() && rel_x_logical > lefts[cur + 1] + widths[cur + 1] * 0.5 {
+            return cur + 1;
+        }
+        return cur;
+    }
+    for i in pinned_count..widths.len() {
+        if rel_x_logical < lefts[i] + widths[i] * 0.5 {
+            return i;
+        }
+    }
+    widths.len()
+}
+
+fn reorder_snapped_tab(snap: &mut SnappedTab, cursor_x: i32, cx: &mut App) {
+    if !snap.added {
+        return;
+    }
+    let Some(ws) = snap.ws.upgrade() else { return };
+    let rel_x = (cursor_x - snap.rect[0]) as f32 / snap.scale;
+    let _ = snap.handle.update(cx, |_, w, cx| {
+        ws.update(cx, |ws, cx| {
+            let pinned = ws.tabs.iter().take_while(|t| t.pinned).count();
+            let scroll_x = f32::from(ws.tab_scroll.offset().x);
+            let slot = tab_snap_slot_from_widths(rel_x, &ws.tab_widths, Some(snap.tab_ix), pinned, scroll_x);
+            if slot != snap.tab_ix && snap.tab_ix < ws.tabs.len() && slot < ws.tabs.len() {
+                ws.move_tab(snap.tab_ix, slot, w, cx);
+                snap.tab_ix = slot;
+            }
+        });
+    });
+}
+
+fn revert_snapped_tab(snap: SnappedTab, cx: &mut App) {
+    let Some(ws) = snap.ws.upgrade() else { return };
+    let _ = snap.handle.update(cx, |_, window, cx| {
+        ws.update(cx, |ws, cx| {
+            if snap.added {
+                ws.remove_snapped_tab(snap.tab_ix, snap.prev_active, window, cx);
+            } else if snap.prev_active < ws.tabs.len() {
+                ws.activate(snap.prev_active, window, cx);
+            }
+        });
+    });
+}
+
+#[derive(Default)]
+struct TabDragPopupHost {
+    made: Option<(WindowHandle<TabDragPopupView>, isize)>,
+    shown: bool,
+    generation: u64,
+    cursor_offset: Point<Pixels>,
+    pill: Size<Pixels>,
+    perf_mode: bool,
+    last_cursor: Option<(i32, i32)>,
+    last_move: Option<std::time::Instant>,
+    snapped: Option<SnappedTab>,
+    /// Another RustyFiles window currently hovered by the floating pill (below its tab bar), highlighted as a drop target.
+    hovered_target: Option<WeakEntity<Workspace>>,
+    _tracker: Option<Task<()>>,
+}
+
+impl Global for TabDragPopupHost {}
+
+fn set_tab_drag_hover(target: Option<WeakEntity<Workspace>>, cx: &mut App) {
+    if !cx.has_global::<TabDragPopupHost>() {
+        return;
+    }
+    if cx.global::<TabDragPopupHost>().hovered_target == target {
+        return;
+    }
+    let old = std::mem::replace(&mut cx.global_mut::<TabDragPopupHost>().hovered_target, target.clone());
+    if let Some(ws) = old.and_then(|w| w.upgrade()) {
+        ws.update(cx, |ws, cx| {
+            ws.ext_tab_drag_over = false;
+            cx.notify();
+        });
+    }
+    if let Some(ws) = target.and_then(|w| w.upgrade()) {
+        ws.update(cx, |ws, cx| {
+            ws.ext_tab_drag_over = true;
+            cx.notify();
+        });
+    }
+}
+
+/// Returns `true` when the floating tab drag pill is allowed to move now (unthrottled normally, 60 fps in Performance mode).
+fn tab_drag_move_allowed(perf_mode: bool, last_move: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    !perf_mode || last_move.is_none_or(|t| now.saturating_duration_since(t) >= std::time::Duration::from_millis(16))
+}
+
+fn take_tab_drag_state(cx: &mut App) -> (Option<isize>, Option<SnappedTab>) {
+    if !cx.has_global::<TabDragPopupHost>() {
+        return (None, None);
+    }
+    set_tab_drag_hover(None, cx);
+    let h = cx.global_mut::<TabDragPopupHost>();
+    h.generation += 1;
+    h.shown = false;
+    h.last_cursor = None;
+    h.last_move = None;
+    h._tracker = None;
+    (h.made.map(|(_, hwnd)| hwnd), h.snapped.take())
+}
+
+fn hide_tab_drag_popup(cx: &mut App) {
+    let (hwnd, snapped) = take_tab_drag_state(cx);
+    if let Some(snap) = snapped {
+        revert_snapped_tab(snap, cx);
+    }
+    if let Some(hwnd) = hwnd {
+        // Hide the single reusable popup (like hover_tip.rs) outside the current App borrow: destroying and recreating it per drag
+        // causes a visible D3D swapchain cold-start delay and Invalid window handle errors in gpui-pre-windows.
+        cx.spawn(async move |_| rf_win::dock::panel::hide(hwnd)).detach();
+    }
+}
+
+enum TabDragStep {
+    Stop,
+    /// Snapped into another window's tab bar: hide the floating pill and raise the target window without stealing focus.
+    SnapTarget(isize),
+    ShowPill(rf_win::dock::layout::Rect),
+    Noop,
+}
+
+fn show_tab_drag_popup(
+    drag: TabDrag,
+    cursor_offset: Point<Pixels>,
+    owner_hwnd: isize,
+    owner_handle: AnyWindowHandle,
+    display_id: Option<DisplayId>,
+    dark: bool,
+    cx: &mut App,
+) {
+    let TabDrag { title, location: loc, icon, windows_home, pinned, pill, .. } = drag;
+    let perf_mode = cx.global::<crate::settings::Settings>().dock_performance;
+    if cx.try_global::<TabDragPopupHost>().is_none() {
+        cx.set_global(TabDragPopupHost::default());
+    }
+    let (_, old_snapped) = take_tab_drag_state(cx);
+    if let Some(old) = old_snapped {
+        revert_snapped_tab(old, cx);
+    }
+    let generation = {
+        let h = cx.global_mut::<TabDragPopupHost>();
+        h.generation += 1;
+        h.shown = false;
+        h.cursor_offset = cursor_offset;
+        h.pill = pill;
+        h.perf_mode = perf_mode;
+        h.last_cursor = None;
+        h.last_move = None;
+        h.generation
+    };
+    let task = cx.spawn(async move |cx| {
+        let ready: Option<(WindowHandle<TabDragPopupView>, isize, bool)> = cx.update(|cx| {
+            if cx.try_global::<TabDragPopupHost>().is_none_or(|h| h.generation != generation) || !cx.has_active_drag() {
+                return None;
+            }
+            if let Some((handle, hwnd)) = cx.global::<TabDragPopupHost>().made
+                && handle.update(cx, |_, _, _| ()).is_ok()
+            {
+                return Some((handle, hwnd, false));
+            }
+            let make_opts = |disp| WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(0.), px(0.)), pill))),
+                display_id: disp,
+                titlebar: None,
+                focus: false,
+                show: false,
+                kind: WindowKind::PopUp,
+                is_movable: false,
+                is_resizable: false,
+                is_minimizable: false,
+                window_background: WindowBackgroundAppearance::Transparent,
+                ..Default::default()
+            };
+            let handle = cx
+                .open_window(make_opts(display_id), move |_, cx| {
+                    cx.new(|_| TabDragPopupView { title: SharedString::default(), icon: L::Folder, windows_home: false, pinned: false })
+                })
+                .or_else(|e| {
+                    log::warn!("tab_drag_popup: open_window failed ({e:#}), retrying without display_id");
+                    cx.open_window(make_opts(None), move |_, cx| {
+                        cx.new(|_| TabDragPopupView { title: SharedString::default(), icon: L::Folder, windows_home: false, pinned: false })
+                    })
+                })
+                .map_err(|e| log::warn!("tab_drag_popup: open_window retry failed: {e:#}"))
+                .ok()?;
+            let hwnd = handle.update(cx, |_, window, _| crate::look::window::hwnd_of(window)).ok().filter(|h| *h != 0)?;
+            cx.global_mut::<TabDragPopupHost>().made = Some((handle, hwnd));
+            Some((handle, hwnd, true))
+        });
+        let Some((handle, hwnd, created)) = ready else { return };
+        // make_popup calls SetWindowPos(SWP_FRAMECHANGED), which dispatches WM_MOVE/WM_SIZE synchronously; run outside cx.update.
+        if created {
+            let _ = rf_win::dock::island::make_popup(hwnd);
+            rf_win::window::set_click_through(hwnd);
+        }
+        let _ = cx.update(|cx| {
+            let _ = handle.update(cx, |v, window, cx| {
+                v.title = title;
+                v.icon = icon;
+                v.windows_home = windows_home;
+                v.pinned = pinned;
+                cx.notify();
+                window.refresh();
+            });
+        });
+        // Win32 SetWindowPos synchronously dispatches WM_MOVE/WM_SIZE to GPUI's WndProc, so keep it outside cx.update.
+        rf_win::window::set_dark_mode(hwnd, dark);
+        // On first creation only, let the popup paint its first frame before revealing the HWND.
+        if created {
+            cx.background_executor().timer(std::time::Duration::from_millis(17)).await;
+        }
+        let mut snapped_hwnd: isize = 0;
+        let mut button_up_since: Option<std::time::Instant> = None;
+        let mut saw_owner_fg = false;
+        loop {
+            // Give WM_LBUTTONUP 150 ms to reach GPUI before treating an up hardware button as a lost release (otherwise the 16 ms poll can cancel a real drop).
+            let button_lost = if rf_win::dock::panel::any_button_down() {
+                button_up_since = None;
+                false
+            } else {
+                button_up_since.get_or_insert_with(std::time::Instant::now).elapsed() >= std::time::Duration::from_millis(150)
+            };
+            // Only treat foreground change as a cancel after the owner window has actually been in front (dragging straight from an unfocused
+            // window can start before Windows finishes handing foreground over), and never self-cancel on our own popup hwnd.
+            let fg = rf_win::dock::foreground_root();
+            if owner_hwnd != 0 && fg == owner_hwnd {
+                saw_owner_fg = true;
+            }
+            let fg_lost = saw_owner_fg && owner_hwnd != 0 && fg != 0 && fg != owner_hwnd && fg != hwnd;
+            // Another app (e.g. Snipping Tool) took foreground, Escape was pressed, or MouseUp never arrived after release: end the drag.
+            let external_cancel = fg_lost || button_lost || rf_win::dock::dragkeys::escape_down();
+            let cursor = rf_win::dock::panel::cursor();
+            let under = cursor.map_or(0, |c| rf_win::window::root_window_at_screen_excluding(c.0, c.1, hwnd));
+            let under_rect = (under != 0 && under != owner_hwnd).then(|| rf_win::window::rect_of(under)).flatten();
+            let snapped_rect = (snapped_hwnd != 0).then(|| rf_win::window::rect_of(snapped_hwnd)).flatten();
+            let (step, next_snapped): (TabDragStep, isize) = cx.update(|cx| {
+                let active = cx.has_active_drag();
+                if !cx.has_global::<TabDragPopupHost>() {
+                    return (TabDragStep::Stop, 0);
+                }
+                let stop = cx.global::<TabDragPopupHost>().generation != generation || !active || external_cancel;
+                if stop {
+                    set_tab_drag_hover(None, cx);
+                    let snapped = {
+                        let h = cx.global_mut::<TabDragPopupHost>();
+                        h.shown = false;
+                        h.snapped.take()
+                    };
+                    if external_cancel {
+                        if let Some(snap) = snapped {
+                            revert_snapped_tab(snap, cx);
+                        }
+                        if active {
+                            TAB_DRAGGED.store(-1, std::sync::atomic::Ordering::Relaxed);
+                            let _ = owner_handle.update(cx, |_, window, cx| {
+                                cx.stop_active_drag(window);
+                            });
+                        }
+                    } else if let Some(snap) = snapped {
+                        // Put back if take_tab_drag_state didn't consume it yet.
+                        cx.global_mut::<TabDragPopupHost>().snapped = Some(snap);
+                    }
+                    return (TabDragStep::Stop, 0);
+                }
+                let Some(c) = cursor else { return (TabDragStep::Noop, snapped_hwnd) };
+                let now = std::time::Instant::now();
+                // 1. Already snapped into another window's tab bar: reorder live or tear back out.
+                if let Some(mut snap) = cx.global_mut::<TabDragPopupHost>().snapped.take() {
+                    if let Some(r) = snapped_rect
+                        && tab_bar_snap_hit(c, r, snap.scale, true)
+                        && snap.ws.upgrade().is_some()
+                    {
+                        snap.rect = r;
+                        reorder_snapped_tab(&mut snap, c.0, cx);
+                        let hwnd_keep = snap.hwnd;
+                        cx.global_mut::<TabDragPopupHost>().snapped = Some(snap);
+                        return (TabDragStep::Noop, hwnd_keep);
+                    }
+                    // Dragged away from the target tab bar: remove the temporary tab and bring back the floating pill.
+                    revert_snapped_tab(snap, cx);
+                    let mon_scale = rf_win::window::scale_at_screen(c.0, c.1);
+                    let h = cx.global_mut::<TabDragPopupHost>();
+                    h.shown = true;
+                    h.last_cursor = Some(c);
+                    h.last_move = Some(now);
+                    return (TabDragStep::ShowPill(tab_drag_popup_rect(c, h.cursor_offset, h.pill, mon_scale)), 0);
+                }
+                // 2. Floating pill over another RustyFiles window: snap into its tab bar, or highlight its body as a drop target.
+                let mut hovered_ws: Option<WeakEntity<Workspace>> = None;
+                if under != 0
+                    && under != owner_hwnd
+                    && let Some(r) = under_rect
+                {
+                    let list = cx.try_global::<OpenWorkspaces>().map(|g| g.0.clone()).unwrap_or_default();
+                    let target = list.into_iter().find_map(|(t_handle, t_ws)| {
+                        let up = t_ws.upgrade().filter(|w| w.read(cx).picker.is_none())?;
+                        let (t_hwnd, t_scale) = t_handle
+                            .update(cx, |_, w, _| (crate::look::window::hwnd_of(w), w.scale_factor().max(0.01)))
+                            .ok()?;
+                        (t_hwnd == under).then_some((t_handle, t_ws, up, t_scale))
+                    });
+                    if let Some((t_handle, t_ws_weak, t_ws, t_scale)) = target {
+                        if tab_bar_snap_hit(c, r, t_scale, false) {
+                            let rel_x = (c.0 - r[0]) as f32 / t_scale;
+                            let loc_clone = loc.clone();
+                            let snap_info = t_handle
+                                .update(cx, |_, w, cx| {
+                                    t_ws.update(cx, |ws, cx| {
+                                        let prev_active = ws.active;
+                                        let before = ws.tabs.len();
+                                        let pinned_cnt = ws.tabs.iter().take_while(|t| t.pinned).count();
+                                        let scroll_x = f32::from(ws.tab_scroll.offset().x);
+                                        let want_slot = tab_snap_slot_from_widths(rel_x, &ws.tab_widths, None, pinned_cnt, scroll_x);
+                                        ws.open_tab(loc_clone, w, cx);
+                                        // Snap in at full size: the new-tab grow-from-28px animation looks choppy while dragging across slots.
+                                        ws.tab_anim = None;
+                                        let added = ws.tabs.len() > before;
+                                        let tab_ix = if added {
+                                            let ix = ws.tabs.len() - 1;
+                                            let slot = want_slot.min(ix);
+                                            ws.move_tab(ix, slot, w, cx);
+                                            slot
+                                        } else {
+                                            ws.active
+                                        };
+                                        (tab_ix, prev_active, added)
+                                    })
+                                })
+                                .ok();
+                            if let Some((tab_ix, prev_active, added)) = snap_info {
+                                set_tab_drag_hover(None, cx);
+                                let h = cx.global_mut::<TabDragPopupHost>();
+                                h.shown = false;
+                                h.snapped = Some(SnappedTab {
+                                    hwnd: under,
+                                    handle: t_handle,
+                                    ws: t_ws_weak,
+                                    tab_ix,
+                                    prev_active,
+                                    scale: t_scale,
+                                    added,
+                                    rect: r,
+                                });
+                                return (TabDragStep::SnapTarget(under), under);
+                            }
+                        } else {
+                            hovered_ws = Some(t_ws_weak);
+                        }
+                    }
+                }
+                set_tab_drag_hover(hovered_ws, cx);
+                // 3. Normal floating pill tracking (per-monitor DPI at cursor so mixed-DPI monitors stay crisp and correctly sized).
+                let h = cx.global_mut::<TabDragPopupHost>();
+                if !h.shown || (h.last_cursor != Some(c) && tab_drag_move_allowed(h.perf_mode, h.last_move, now)) {
+                    let mon_scale = rf_win::window::scale_at_screen(c.0, c.1);
+                    h.shown = true;
+                    h.last_cursor = Some(c);
+                    h.last_move = Some(now);
+                    return (TabDragStep::ShowPill(tab_drag_popup_rect(c, h.cursor_offset, h.pill, mon_scale)), 0);
+                }
+                (TabDragStep::Noop, 0)
+            });
+            snapped_hwnd = next_snapped;
+            match step {
+                TabDragStep::Stop => {
+                    rf_win::dock::panel::hide(hwnd);
+                    break;
+                }
+                TabDragStep::SnapTarget(target_hwnd) => {
+                    rf_win::dock::panel::hide(hwnd);
+                    rf_win::window::raise_no_activate(target_hwnd);
+                }
+                TabDragStep::ShowPill(rect) => {
+                    rf_win::dock::panel::show_at(hwnd, rect);
+                }
+                TabDragStep::Noop => {}
+            }
+            cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
+        }
+    });
+    cx.global_mut::<TabDragPopupHost>()._tracker = Some(task);
+}
+
+/// The tab being dragged, while one is (index in its window): a release outside the window moves it (`Workspace::tab_released_outside`).
+static TAB_DRAGGED: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(-1);
+
+impl Render for TabDrag {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The pill is rendered in its own click-through popup window so it is never clipped at the top tab bar and can float outside the window.
+        // Schedule a zero-delay move/reorder per rendered drag frame (full monitor refresh rate; capped to 60 fps in Performance mode) outside the App borrow.
+        if cx.has_global::<TabDragPopupHost>() {
+            let now = std::time::Instant::now();
+            let can_step = {
+                let h = cx.global::<TabDragPopupHost>();
+                tab_drag_move_allowed(h.perf_mode, h.last_move, now)
+            };
+            if can_step && let Some(c) = rf_win::dock::panel::cursor() {
+                if cx.global::<TabDragPopupHost>().snapped.is_some() && cx.global::<TabDragPopupHost>().last_cursor != Some(c) {
+                    let mut snap = cx.global_mut::<TabDragPopupHost>().snapped.take();
+                    if let Some(ref mut s) = snap {
+                        reorder_snapped_tab(s, c.0, cx);
+                    }
+                    let h = cx.global_mut::<TabDragPopupHost>();
+                    h.snapped = snap;
+                    h.last_cursor = Some(c);
+                    h.last_move = Some(now);
+                } else {
+                    let h = cx.global_mut::<TabDragPopupHost>();
+                    if h.shown && h.snapped.is_none() && let Some((_, hwnd)) = h.made && h.last_cursor != Some(c) {
+                        h.last_cursor = Some(c);
+                        h.last_move = Some(now);
+                        let generation = h.generation;
+                        let mon_scale = rf_win::window::scale_at_screen(c.0, c.1);
+                        let rect = tab_drag_popup_rect(c, h.cursor_offset, h.pill, mon_scale);
+                        cx.spawn(async move |_, cx| {
+                            // Re-check before SetWindowPos(SWP_SHOWWINDOW) so a queued move never re-shows a hidden or snapped pill.
+                            let still_floating = cx.update(|cx| {
+                                cx.try_global::<TabDragPopupHost>()
+                                    .is_some_and(|h| h.generation == generation && h.shown && h.snapped.is_none())
+                            });
+                            if still_floating {
+                                rf_win::dock::panel::show_at(hwnd, rect);
+                            }
+                        })
+                        .detach();
+                    }
+                }
+            }
+        }
+        div()
     }
 }
 #[derive(Clone)]
@@ -249,6 +760,10 @@ pub struct Workspace {
     sidebar_edge: i8,
     _sidebar_edge_task: Option<Task<()>>,
     tab_scrolled_to: Option<usize>,
+    /// Last rendered width (logical px) of each tab in `self.tabs`, used for accurate cross-window tab-bar snapping.
+    tab_widths: Vec<f32>,
+    /// True while a tab dragged from another RustyFiles window is hovering over this window's body.
+    ext_tab_drag_over: bool,
     /// Tab being opened with an animation: (its view, a serial so each opening animates anew).
     tab_anim: Option<(Entity<FolderView>, u64)>,
     tab_anim_serial: u64,
@@ -1450,6 +1965,8 @@ impl Workspace {
             sidebar_edge: 0,
             _sidebar_edge_task: None,
             tab_scrolled_to: None,
+            tab_widths: Vec::new(),
+            ext_tab_drag_over: false,
             tab_anim: None,
             tab_anim_serial: 0,
             drag_hover_tab: None,
@@ -2177,6 +2694,15 @@ impl Workspace {
             self.active
         };
         self.activate(next.min(self.tabs.len() - 1), window, cx);
+    }
+
+    /// Removes a temporarily-snapped tab when the pointer drags back out of the tab bar or cancels (without recording it in closed-tab history).
+    fn remove_snapped_tab(&mut self, ix: usize, restore_active: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if ix < self.tabs.len() && self.tabs.len() > 1 {
+            self.tabs.remove(ix);
+            self.tab_scrolled_to = None;
+            self.activate(restore_active.min(self.tabs.len() - 1), window, cx);
+        }
     }
 
     /// Opens the saved session `name` in this window: its tabs (with their split panes and its active tab) take the place of the ones
@@ -3441,6 +3967,7 @@ impl Workspace {
         let row_h = f32::from(theme::titlebar_h());
         // tabs of folders with the same name: each gets a folder above it that tells them apart (issue 243)
         let hints = tab_hints(&self.tabs.iter().map(|t| t.view().read(cx).location().path().map(Path::to_path_buf)).collect::<Vec<_>>());
+        let mut rendered_tab_widths = Vec::with_capacity(self.tabs.len());
         for (i, tab) in self.tabs.iter().enumerate() {
             let (title, icon, location) = {
                 let view = tab.view().read(cx);
@@ -3501,8 +4028,18 @@ impl Workspace {
             } else {
                 tab_dir.as_ref().map(|d| d.display().to_string())
             };
+            rendered_tab_widths.push(tab_w);
             let active = i == self.active;
-            let drag = TabDrag { ix: i, title: title.clone().into() };
+            let tab_h = if self.tab_lens { 32. } else { 28. };
+            let drag = TabDrag {
+                ix: i,
+                title: shown.clone(),
+                location: location.clone(),
+                icon,
+                windows_home: windows_home_tab,
+                pinned,
+                pill: size(px(tab_w), px(tab_h)),
+            };
             let accent = p.accent;
             let drop_bg = p.selection;
             // Over glass the selected tab is a lens the engine draws behind the scene (the tab's rectangle made taller downwards by its
@@ -3511,8 +4048,6 @@ impl Workspace {
             tab_claimed |= tab_lens.is_some();
             let lens_tab = tab_lens.is_some();
             let anim = self.tab_anim.as_ref().filter(|(v, _)| *v == tab.left).map(|(_, s)| *s);
-            // its height, which a new tab grows to as it opens (it grew to 32 always: a tab of 28 then shrank from the top at the end)
-            let tab_h = if self.tab_lens { 32. } else { 28. };
             let el = h_flex()
                     .id(("tab", i))
                     .role(Role::Tab)
@@ -3667,14 +4202,22 @@ impl Workspace {
                         let over = ev.bounds.contains(&ev.event.position);
                         this.drag_over_tab(i, over, window, cx);
                     }))
-                    .on_drag(drag, |d: &TabDrag, _, _, cx| {
+                    .on_drag(drag, |d: &TabDrag, cursor_offset, window, cx| {
                         TAB_DRAGGED.store(d.ix as isize, std::sync::atomic::Ordering::Relaxed);
+                        let dark = Palette::for_window(window).dark;
+                        let owner_hwnd = crate::look::window::hwnd_of(window);
+                        let owner_handle = window.window_handle();
+                        let display_id = window.display(cx).map(|disp| disp.id());
+                        show_tab_drag_popup(d.clone(), cursor_offset, owner_hwnd, owner_handle, display_id, dark, cx);
                         cx.new(|_| d.clone())
                     })
                     // The drop marker of a tab that carries the glass lens must not change its box: the lens is measured from the box, and a
                     // 2 px left border made the pill jump and narrow while a dragged tab hovered the selected one. It gets a tint instead.
                     .drag_over::<TabDrag>(move |s, _, _, _| if lens_tab { s.bg(accent.opacity(0.22)) } else { s.border_l_2().border_color(accent) })
-                    .on_drop(cx.listener(move |this, d: &TabDrag, window, cx| this.move_tab(d.ix, i, window, cx)))
+                    .on_drop(cx.listener(move |this, d: &TabDrag, window, cx| {
+                        hide_tab_drag_popup(cx);
+                        this.move_tab(d.ix, i, window, cx)
+                    }))
                     .when_some(tab_dir, |d, dir| {
                         d.drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_bg))
                             .on_drag_move::<ExternalPaths>(crate::folder_view::drop_effect_over(dir.clone()))
@@ -3726,6 +4269,7 @@ impl Workspace {
                 tabs.child(item)
             };
         }
+        self.tab_widths = rendered_tab_widths;
         self.tab_lens_claimed = tab_claimed;
         // over glass the "+" sits in a round lens (a constant key: it never slides)
         let plus_lens = self.tab_lens;
@@ -4461,59 +5005,99 @@ impl Workspace {
     /// rustyfiles window under the pointer (it becomes that window's last tab, and a window left with no tab closes), or, over anything
     /// else, into a new window where it was let go of (issue 305: "dragging a tab into another existing window does not snap").
     fn tab_released_outside(&mut self, ev: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let (popup_hwnd, snapped) = take_tab_drag_state(cx);
         let ix = TAB_DRAGGED.swap(-1, std::sync::atomic::Ordering::Relaxed);
         if ix < 0 || ev.button != MouseButton::Left || !cx.has_active_drag() {
+            if let Some(snap) = snapped {
+                revert_snapped_tab(snap, cx);
+            }
+            if let Some(hwnd) = popup_hwnd {
+                cx.spawn(async move |_, _| rf_win::dock::panel::hide(hwnd)).detach();
+            }
             return;
         }
         let ix = ix as usize;
         let v = window.viewport_size();
         let inside = ev.position.x >= px(0.) && ev.position.y >= px(0.) && ev.position.x <= v.width && ev.position.y <= v.height;
         if inside || ix >= self.tabs.len() {
+            if let Some(snap) = snapped {
+                revert_snapped_tab(snap, cx);
+            }
+            if let Some(hwnd) = popup_hwnd {
+                cx.spawn(async move |_, _| rf_win::dock::panel::hide(hwnd)).detach();
+            }
             return;
         }
         cx.stop_active_drag(window);
+        // If the tab already snapped live into another window's tab bar, keep it there and just remove it from this window.
+        if let Some(snap) = snapped {
+            if let Some(hwnd) = popup_hwnd {
+                cx.spawn(async move |_, _| rf_win::dock::panel::hide(hwnd)).detach();
+            }
+            if self.tabs.len() <= 1 {
+                self.save_session(window, cx);
+                Self::release_preview_host(window);
+                window.remove_window();
+            } else {
+                self.release_tab(ix, window, cx);
+            }
+            let _ = snap.handle.update(cx, |_, w, _| w.activate_window());
+            return;
+        }
         let own = crate::look::window::hwnd_of(window);
         let scale = window.scale_factor().max(0.01);
         let (x, y) = ((f32::from(ev.position.x) * scale).round() as i32, (f32::from(ev.position.y) * scale).round() as i32);
-        let Some((under, at)) = rf_win::window::root_window_at(own, x, y) else { return };
-        if under == own {
-            return;
-        }
-        let loc = self.tabs[ix].left.read(cx).location().clone();
-        // the rustyfiles window under the pointer, if it is one (an Open / Save dialog's is not)
-        let me = cx.entity();
-        let list = cx.try_global::<OpenWorkspaces>().map(|g| g.0.clone()).unwrap_or_default();
-        let target = list.into_iter().find_map(|(handle, ws)| {
-            let ws = ws.upgrade().filter(|w| *w != me && w.read(cx).picker.is_none())?;
-            (handle.update(cx, |_, w, _| crate::look::window::hwnd_of(w)).ok()? == under).then_some((handle, ws))
-        });
-        match target {
-            Some((handle, ws)) => {
-                if self.tabs.len() <= 1 {
-                    // the window's only tab went into another window: this one closes, whatever "When the last tab is closed" says
-                    // (set to Home it stayed open on Home, issue 1294)
-                    self.save_session(window, cx);
-                    Self::release_preview_host(window);
-                    window.remove_window();
-                } else {
-                    self.release_tab(ix, window, cx);
+        // Hide the drag popup and query WindowFromPoint outside the App borrow: both send synchronous Win32 messages to GPUI windows.
+        cx.spawn_in(window, async move |this, cx| {
+            if let Some(hwnd) = popup_hwnd {
+                rf_win::dock::panel::hide(hwnd);
+            }
+            let Some((under, at)) = rf_win::window::root_window_at(own, x, y) else { return };
+            if under == own {
+                return;
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                if ix >= this.tabs.len() {
+                    return;
                 }
-                let _ = handle.update(cx, |_, w, cx| {
-                    ws.update(cx, |t, cx| t.open_tab(loc, w, cx));
-                    w.activate_window();
+                let loc = this.tabs[ix].left.read(cx).location().clone();
+                // the rustyfiles window under the pointer, if it is one (an Open / Save dialog's is not)
+                let me = cx.entity();
+                let list = cx.try_global::<OpenWorkspaces>().map(|g| g.0.clone()).unwrap_or_default();
+                let target = list.into_iter().find_map(|(handle, ws)| {
+                    let ws = ws.upgrade().filter(|w| *w != me && w.read(cx).picker.is_none())?;
+                    (handle.update(cx, |_, w, _| crate::look::window::hwnd_of(w)).ok()? == under).then_some((handle, ws))
                 });
-            }
-            None if self.tabs.len() >= 2 => {
-                self.release_tab(ix, window, cx);
-                // the new window's corner where the pointer is, a little up and left so the tab strip is under it
-                let mut b = window.bounds();
-                b.origin = point(px(at.0 as f32 / scale - 60.), px(at.1 as f32 / scale - 16.));
-                cx.defer(move |cx| {
-                    crate::open_main_window_in_front_at(Some(loc), Some(WindowBounds::Windowed(b)), cx);
-                });
-            }
-            None => {}
-        }
+                match target {
+                    Some((handle, ws)) => {
+                        if this.tabs.len() <= 1 {
+                            // the window's only tab went into another window: this one closes, whatever "When the last tab is closed" says
+                            // (set to Home it stayed open on Home, issue 1294)
+                            this.save_session(window, cx);
+                            Self::release_preview_host(window);
+                            window.remove_window();
+                        } else {
+                            this.release_tab(ix, window, cx);
+                        }
+                        let _ = handle.update(cx, |_, w, cx| {
+                            ws.update(cx, |t, cx| t.open_tab(loc, w, cx));
+                            w.activate_window();
+                        });
+                    }
+                    None if this.tabs.len() >= 2 => {
+                        this.release_tab(ix, window, cx);
+                        // the new window's corner where the pointer is, a little up and left so the tab strip is under it
+                        let mut b = window.bounds();
+                        b.origin = point(px(at.0 as f32 / scale - 60.), px(at.1 as f32 / scale - 16.));
+                        cx.defer(move |cx| {
+                            crate::open_main_window_in_front_at(Some(loc), Some(WindowBounds::Windowed(b)), cx);
+                        });
+                    }
+                    None => {}
+                }
+            });
+        })
+        .detach();
     }
 
     /// Moves tab `ix` into a new window (tab dragged onto the content area).
@@ -8734,9 +9318,13 @@ impl Render for Workspace {
             .min_w_0()
             .h_full()
             .relative()
-            // Drop a tab here: it moves into a new window.
+            // Drop a tab here: it moves into a new window (or merges into this window when dragged from another one).
+            .when(self.ext_tab_drag_over, |d| d.bg(p.selection))
             .drag_over::<TabDrag>(move |s, _, _, _| s.bg(p.selection))
-            .on_drop(cx.listener(|this, d: &TabDrag, window, cx| this.detach_tab(d.ix, window, cx)))
+            .on_drop(cx.listener(|this, d: &TabDrag, window, cx| {
+                hide_tab_drag_popup(cx);
+                this.detach_tab(d.ix, window, cx)
+            }))
             .child(content);
         let main_row: AnyElement = if preview_bottom {
             self.preview_bottom_row(list_slot, shelf, bottom_pane, cx)
@@ -9831,5 +10419,51 @@ mod picker_single_pane_tests {
         assert!(!filter_button_enabled(false, &Location::Home));
         assert!(filter_button_enabled(true, &Location::Home));
         assert!(filter_button_enabled(false, &phone));
+    }
+
+    #[test]
+    fn tab_drag_popup_rect_clamps_grab_offset_to_pill() {
+        use super::tab_drag_popup_rect;
+        use gpui_kit::{Point, px, size};
+
+        let pill = size(px(80.), px(34.));
+        // Grabbed near middle at 1x scale.
+        let r = tab_drag_popup_rect((500, 10), Point::new(px(40.), px(16.)), pill, 1.0);
+        assert_eq!((r.left, r.top, r.width(), r.height()), (460, -6, 80, 34));
+        // Grabbed past pill width on a wide tab: clamped to pill's right edge so pill stays under cursor.
+        let r = tab_drag_popup_rect((500, 100), Point::new(px(160.), px(10.)), pill, 1.5);
+        assert_eq!((r.left, r.top, r.width(), r.height()), (380, 85, 120, 51));
+    }
+
+    #[test]
+    fn tab_drag_move_allowed_throttles_only_in_performance_mode() {
+        use super::tab_drag_move_allowed;
+        use std::time::{Duration, Instant};
+
+        let t0 = Instant::now();
+        assert!(tab_drag_move_allowed(false, Some(t0), t0 + Duration::from_millis(4)));
+        assert!(!tab_drag_move_allowed(true, Some(t0), t0 + Duration::from_millis(8)));
+        assert!(tab_drag_move_allowed(true, Some(t0), t0 + Duration::from_millis(16)));
+        assert!(tab_drag_move_allowed(true, None, t0));
+    }
+
+    #[test]
+    fn tab_bar_snap_hit_and_slot_cover_enter_hysteresis_and_pinned() {
+        use super::{TITLEBAR_LEAD, tab_bar_snap_hit, tab_snap_slot_from_widths};
+
+        let r = [100, 50, 900, 650];
+        // Entering: inside top 44px band hits, below it does not.
+        assert!(tab_bar_snap_hit((300, 70), r, 1.0, false));
+        assert!(!tab_bar_snap_hit((300, 100), r, 1.0, false));
+        // Already snapped: hysteresis keeps it snapped at +56px, tears out at +70px.
+        assert!(tab_bar_snap_hit((300, 106), r, 1.0, true));
+        assert!(!tab_bar_snap_hit((300, 120), r, 1.0, true));
+        // Slot stays after pinned tabs and uses real tab midpoints without oscillating.
+        let base = 12.0 + TITLEBAR_LEAD + 4.0;
+        let ws = [36.0, 36.0, 140.0, 80.0];
+        assert_eq!(tab_snap_slot_from_widths(base + 10.0, &ws, None, 2, 0.0), 2);
+        // Currently at index 2 (140px); neighbor 3 (80px) starts at base + 36+4 + 36+4 + 140+4 = base + 224, midpoint = base + 264.
+        assert_eq!(tab_snap_slot_from_widths(base + 250.0, &ws, Some(2), 2, 0.0), 2);
+        assert_eq!(tab_snap_slot_from_widths(base + 270.0, &ws, Some(2), 2, 0.0), 3);
     }
 }
