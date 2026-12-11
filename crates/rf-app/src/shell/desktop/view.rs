@@ -226,13 +226,20 @@ fn rgb_of(c: Rgb) -> Hsla {
 }
 
 /// The offsets (in units of one scaled pixel) and strengths of the dark copies under a label's text: see `label_line`. Explorer's
-/// shadow is one copy shifted about a pixel right and down, blurred — a soft drop, never a halo around the letters. These three
-/// copies approximate that one drop (the centre copy does most of the work); thirteen copies spread to three pixels read as a
-/// grey smudge round every letter on a dark wallpaper.
-const LABEL_HALO: [(f32, f32, f32); 3] = [
-    (1.0, 1.0, 0.62),
-    (0.0, 1.0, 0.30),
-    (2.0, 2.0, 0.20),
+/// shadow is one copy shifted right and down with a blur pass — a soft blob hugging the glyphs on every side, deepest at the
+/// bottom right. GPUI has no blur, so the blob is nine unshifted-and-slightly-shifted copies at under a pixel: together they
+/// darken the glyph footprint (and a hair past its top and left edges), which a few sharp copies pushed a full pixel or two
+/// away cannot do — those left a pale top edge that melted into a light wallpaper and a displaced ghost at the bottom right.
+const LABEL_HALO: [(f32, f32, f32); 9] = [
+    (0.0, 0.0, 0.50),
+    (0.5, 0.5, 0.42),
+    (-0.5, 0.5, 0.22),
+    (0.5, -0.5, 0.16),
+    (-0.5, -0.5, 0.10),
+    (0.8, 0.8, 0.14),
+    (0.0, 0.8, 0.20),
+    (0.8, 0.0, 0.10),
+    (-0.8, 0.0, 0.06),
 ];
 
 fn white(a: f32) -> Hsla {
@@ -850,9 +857,9 @@ impl DesktopView {
     // ---------- drawing ----------
 
     /// One line of a label with the soft shadow that keeps it readable on any wallpaper: the text, and under it a few faint copies
-    /// of it in translucent black, shifted right and down like a drop shadow (`LABEL_HALO`; GPUI has no text shadow of its own).
-    /// A halo of copies in every direction read as a smudge around the letters, so the copies now sit where Explorer's shadow
-    /// sits. The desktop is drawn again only when something changes, so the copies cost nothing at rest.
+    /// of it in translucent black at sub-pixel shifts (`LABEL_HALO`; GPUI has no text shadow of its own), stacking to a soft dark
+    /// blob under the glyphs, deepest to the bottom right like Explorer's blurred drop shadow. The desktop is drawn again only
+    /// when something changes, so the copies cost nothing at rest.
     fn label_line(text: &str, w: f32, h: f32, font: f32, shadow: bool, scale: f32) -> Div {
         let one = |text: String| div().w(px(w)).h(px(h)).flex().justify_center().whitespace_nowrap().text_size(px(font)).line_height(px(h)).child(text);
         let mut line = div().relative().w(px(w)).h(px(h));
