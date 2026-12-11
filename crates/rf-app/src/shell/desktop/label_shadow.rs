@@ -6,11 +6,10 @@
 //! that; see `DesktopView::label_line`). Each copy is one more run of glyphs from the text system's cache: no blur, no offscreen
 //! pass, nothing that is worked out per frame (the view is drawn when something changed, not on a timer).
 //!
-//! WHY THESE COPIES. A pixel one step beside a stroke of a letter is covered by every copy whose shift points that way. Four copies
-//! at the diagonals cover each of the four sides of a stroke twice, and a lower copy (the drop) covers the pixels under it, so the
-//! least-covered side of a stroke is darkened by `1 - (1 - a)^2` with `a` the diagonal copies' opacity. At 0.55 that is 80 % black
-//! right beside the white strokes, which is what the contrast figures below are computed from. The first version had three copies
-//! below the text only (one pixel to each side and under it), which left the top of every letter on the bare picture.
+//! WHY THESE COPIES. Explorer's shadow is one blurred copy shifted right and down, so the copies here sit there too: the main one
+//! a pixel right and down, a weaker one straight below, and a faint one two pixels out for the fall-off. The pixel under a stroke
+//! is covered by all three, which is what the contrast figures below are computed from; the pixels above and to the left stay on
+//! the bare picture, exactly as Explorer leaves them.
 //!
 //! THEMES. The ink is the same in the light and the dark theme: the name sits on the user's picture, not on a surface of the theme.
 //! A selected name sits on the selection fill (the accent at a third of its strength over the picture), and the same shadow is under
@@ -25,14 +24,13 @@ pub struct Layer {
     pub alpha: f32,
 }
 
-/// The copies, drawn first (lowest first). The four diagonals do the work at the stroke's edges; the drop under the line gives the
-/// softer fall-off below.
-pub const LAYERS: [Layer; 5] = [
-    Layer { dx: 0.0, dy: 2.0, alpha: 0.30 },
-    Layer { dx: -1.0, dy: -1.0, alpha: 0.55 },
-    Layer { dx: 1.0, dy: -1.0, alpha: 0.55 },
-    Layer { dx: -1.0, dy: 1.0, alpha: 0.55 },
-    Layer { dx: 1.0, dy: 1.0, alpha: 0.55 },
+/// The copies, drawn first (lowest first if several share a spot). The main drop sits a pixel right and down; below it a weaker
+/// copy straight down, and a faint one two pixels out for the fall-off. This is the same three copies the view draws
+/// (`LABEL_HALO` in `view.rs`); the two lists are kept in step by hand.
+pub const LAYERS: [Layer; 3] = [
+    Layer { dx: 2.0, dy: 2.0, alpha: 0.20 },
+    Layer { dx: 0.0, dy: 1.0, alpha: 0.30 },
+    Layer { dx: 1.0, dy: 1.0, alpha: 0.62 },
 ];
 
 /// The opacity of the white text on top.
@@ -47,12 +45,11 @@ pub fn shifted(layer: Layer, unit: f32) -> (f32, f32) {
     (layer.dx * u, layer.dy * u)
 }
 
-/// How dark the pixel directly beside a stroke gets on its least-covered side (0 = untouched, 1 = black): the copies whose shift
-/// points at that side add up as `1 - product(1 - alpha)`.
+/// How dark the pixel under a stroke gets (0 = untouched, 1 = black): every copy sits right or below the text, so a pixel under
+/// the white glyphs is reached by all of them and the darkness adds up as `1 - product(1 - alpha)`. Pixels above the text are
+/// reached by none — Explorer leaves the top of its names bare too.
 pub fn edge_darkness() -> f32 {
-    // the four sides of a stroke: a pixel to its right is reached by every copy shifted right, and so on
-    let sides: [fn(&Layer) -> bool; 4] = [|l| l.dx >= 1.0, |l| l.dx <= -1.0, |l| l.dy >= 1.0, |l| l.dy <= -1.0];
-    sides.iter().map(|reaches| 1.0 - LAYERS.iter().filter(|l| reaches(l)).map(|l| 1.0 - l.alpha).product::<f32>()).fold(1.0, f32::min)
+    1.0 - LAYERS.iter().map(|l| 1.0 - l.alpha).product::<f32>()
 }
 
 fn linear(c: f32) -> f32 {
@@ -103,12 +100,12 @@ mod tests {
     const BLACK: (f32, f32, f32) = (0.0, 0.0, 0.0);
 
     #[test]
-    fn every_side_of_a_stroke_is_covered_at_least_80_percent() {
-        let d = edge_darkness();
-        assert!(d >= 0.79, "{d}");
-        // the drop alone would leave the top of a letter bare: the diagonals reach all four sides
-        let drop_only = 1.0 - (1.0 - LAYERS[0].alpha);
-        assert!(drop_only < 0.5, "the drop is the soft part, not the edge");
+    fn the_drop_under_the_text_is_dark_enough_and_nothing_sits_above_it() {
+        // the copies sit right and below the text, like Explorer's shadow: under a stroke every copy lands, so the pixel there
+        // darkens by 1 - (1-a1)(1-a2)(1-a3); above the text no copy reaches, and the picture stays bare there
+        let under: f32 = 1.0 - LAYERS.iter().map(|l| 1.0 - l.alpha).product::<f32>();
+        assert!(under >= 0.55, "{under}");
+        assert!(LAYERS.iter().all(|l| l.dx >= 0.0 && l.dy > 0.0), "no copy above or left of the text: no halo");
     }
 
     #[test]
@@ -159,9 +156,9 @@ mod tests {
 
     #[test]
     fn the_shift_is_a_pixel_at_the_shown_scale_and_never_vanishes() {
-        assert_eq!(shifted(LAYERS[1], 1.0), (-1.0, -1.0));
-        assert_eq!(shifted(LAYERS[4], 1.0 / 1.5), (0.6666667, 0.6666667), "a 150 % display: a physical pixel is 2/3 of a logical one");
-        assert_eq!(shifted(LAYERS[0], 0.1), (0.0, 1.2), "a tiny preview still shifts by the floor");
+        assert_eq!(shifted(LAYERS[2], 1.0), (1.0, 1.0));
+        assert_eq!(shifted(LAYERS[2], 1.0 / 1.5), (0.6666667, 0.6666667), "a 150 % display: a physical pixel is 2/3 of a logical one");
+        assert_eq!(shifted(LAYERS[0], 0.1), (1.2, 1.2), "a tiny preview still shifts by the floor");
         assert!(LAYERS.iter().all(|l| l.alpha > 0.0 && l.alpha < 1.0));
         assert_eq!(TEXT_ALPHA, 1.0);
     }
