@@ -1540,6 +1540,10 @@ pub struct Settings {
     /// only lights a card, the keys keep the selection). Both ways were asked for on Discord: a hand resting on the mouse took the
     /// selection from the keys (2026-12-04, 2026-12-06), and pointing at a card was how others chose (2026-12-07).
     pub dock_switcher_hover_selects: bool,
+    /// Our Alt+Tab switcher stands on liquid glass (on, as it always has; issue 1874). Off, the switcher opens on a solid opaque
+    /// panel instead: no glass engine, no transparency, whatever the main window's backdrop and Windows' own transparency say.
+    #[serde(skip_serializing_if = "is_true")]
+    pub dock_switcher_glass: bool,
     /// The badges programs put on their taskbar buttons (a chat's unread count) are shown on their icons in the dock (off; issue 705).
     /// They come through the tray host (`rf_win::dock::badges`), so only while it runs.
     pub dock_app_badges: bool,
@@ -2034,6 +2038,7 @@ impl Default for Settings {
             dock_hide_downloads: false,
             dock_running_divider: false,
             dock_switcher_hover_selects: false,
+            dock_switcher_glass: true,
             dock_app_badges: false,
             dock_lively: false,
             dock_lock_icons: false,
