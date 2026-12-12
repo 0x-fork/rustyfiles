@@ -2758,6 +2758,18 @@ pub fn apply_component_theme(cx: &mut App) {
         t.danger_active = gpui_kit::rgb(0xB3271A).into();
         t.danger_foreground = gpui_kit::white();
     });
+    // Tooltips take the menus' grey: the toolkit's dark popover is near-black. The Black theme keeps black.
+    let black = cx.global::<Settings>().theme == ThemePref::Black;
+    Theme::update(cx, |t| {
+        let p = match (black, t.mode.is_dark()) {
+            (true, _) => crate::theme::Palette::black(),
+            (false, true) => crate::theme::Palette::dark(),
+            (false, false) => crate::theme::Palette::light(),
+        };
+        t.popover = p.card_bg;
+        t.tokens.popover = p.card_bg.into();
+        t.popover_foreground = p.text;
+    });
     // the chosen font, else Windows 11's own typeface (optical sizes) when present
     let explorer_font = {
         let s = cx.global::<Settings>();
