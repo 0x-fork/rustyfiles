@@ -30,7 +30,9 @@ pub mod mft;
 /// The helper's own version: a different one in the app than in Program Files means the copy there is old, and Windows has to be
 /// asked once more to replace it. Raised only when the helper itself changes (not with every release of the app).
 /// 3: the `shortcut` request (#384).
-pub const HELPER_VERSION: u32 = 4;
+/// 4: shortcut changes are confirmed, the file table holds back what the caller may not list.
+/// 5: who may list a folder is read from the folder itself (its descriptor through its file id), not from the volume's $Secure.
+pub const HELPER_VERSION: u32 = 5;
 
 /// The helper's file name, beside `rustyfiles.exe` in the app's folder and in Program Files.
 pub const EXE_NAME: &str = "rustyfiles-elevated.exe";
