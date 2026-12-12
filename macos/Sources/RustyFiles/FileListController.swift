@@ -2003,6 +2003,12 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         let exts = urls.map { $0.pathExtension.lowercased() }
         let allArchives = !urls.isEmpty && urls.allSatisfy { isArchive(path: $0.path) }
 
+        // a file found by a search: first of all, the way to the folder it is in
+        if let u = urls.first, urls.count == 1, url?.scheme == "rustyfiles", url?.path == "search" {
+            b.add(String(localized: "Show in folder"), "folder-search") { [weak self] in self?.onReveal?(u) }
+            b.separator()
+        }
+
         b.quick([
             ("scissors", String(localized: "Cut (⌘X)"), true, { [weak self] in self?.cutItems() }),
             ("copy", String(localized: "Copy (⌘C)"), true, { [weak self] in self?.copyItems() }),
