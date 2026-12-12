@@ -8368,9 +8368,12 @@ impl Render for Workspace {
                 .child(action("star-no", t!("Bir daha gösterme"), false))
         });
         // one suggestion at a time, when something on screen showed it would help (suggest.rs); never while a copy runs
+        // (something rustyfiles turned on by itself is said first, once, in place of a tip: notices.rs)
         let tip_strip = if self.picker.is_none() {
-            let busy = self.ops.read(cx).running() > 0;
-            crate::suggest::strip(&p, busy, cx)
+            crate::notices::strip(&p, cx).or_else(|| {
+                let busy = self.ops.read(cx).running() > 0;
+                crate::suggest::strip(&p, busy, cx)
+            })
         } else {
             None
         };

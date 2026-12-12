@@ -89,6 +89,7 @@ mod settings_nav;
 mod settings_related;
 mod spring_load;
 mod suggest;
+mod notices;
 mod settings_view;
 mod share;
 mod taskbar_preview;
@@ -1336,10 +1337,6 @@ pub fn main() {
             organizer::init(cx);
             // Ferry (off until the user turns it on): only the main process listens
             ferry::init(cx);
-            // the season's decorations say once that they are on, and where they are turned off
-            seasonal::notice_once(cx);
-            // an update that turned running in the background on (a settings file from before 1.2.0) says so once
-            background::notice_once(cx);
         }
         // GPUI would quit by itself when the last window closes (QuitMode::Default on Windows):
         // that cut running copies in half and makes background mode impossible. We decide.

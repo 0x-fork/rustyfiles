@@ -461,9 +461,9 @@ fn ensure_app_watch(cx: &mut App) {
                         crate::settings::update(cx, |s| {
                             s.desktop_live_wallpaper = true;
                             s.live_wallpaper_offered = true;
+                            s.live_wallpaper_notice_due = true;
                         });
                         sync_live_wallpaper(cx);
-                        live_wallpaper_notice(app, cx);
                     }
                 });
                 continue;
@@ -472,50 +472,6 @@ fn ensure_app_watch(cx: &mut App) {
         }
     })
     .detach();
-}
-
-/// Says that live wallpaper support was turned on by itself, with a button that turns it off again and one that opens its page.
-fn live_wallpaper_notice(app: &'static str, cx: &mut App) {
-    use futures::StreamExt;
-    // the notification needs the Start menu's shortcut (its app id); a portable copy has none
-    if !dirs::data_dir().is_some_and(|d| d.join(r"Microsoft\Windows\Start Menu\Programs\rustyfiles.lnk").exists()) {
-        return;
-    }
-    let (tx, mut rx) = futures::channel::mpsc::unbounded::<String>();
-    let line = crate::t!("{app} çalışıyor: rustyfiles masaüstü artık onun duvar kâğıdını simgelerin arkasında gösteriyor. İstersen Ayarlar › Dock ve kabuk › Masaüstü'nden kapatabilirsin.").replace("{app}", app);
-    let lines = [line.as_str()];
-    let buttons = [
-        rf_win::toast_post::Button { label: crate::t!("Desteği kapat").to_string(), argument: "live-wallpaper:off".into() },
-        rf_win::toast_post::Button { label: crate::t!("Ayarlar").to_string(), argument: "live-wallpaper:settings".into() },
-    ];
-    let toast = rf_win::toast_post::Toast {
-        tag: "live-wallpaper",
-        title: crate::t!("Canlı duvar kâğıdı desteği açıldı"),
-        lines: &lines,
-        launch: "live-wallpaper:settings",
-        buttons: &buttons,
-        stays: false,
-    };
-    match rf_win::toast_post::show(crate::installer::APP_ID, &toast, move |arg| {
-        let _ = tx.unbounded_send(arg);
-    }) {
-        Ok(()) => {
-            cx.spawn(async move |cx| {
-                while let Some(arg) = rx.next().await {
-                    cx.update(|cx| match arg.as_str() {
-                        "live-wallpaper:off" => {
-                            crate::settings::update(cx, |s| s.desktop_live_wallpaper = false);
-                            sync_live_wallpaper(cx);
-                        }
-                        "live-wallpaper:settings" => crate::dock::actions::run_rustyfiles(vec!["--settings=desktop".to_string()]),
-                        _ => {}
-                    });
-                }
-            })
-            .detach();
-        }
-        Err(e) => log::info!("cover: no notification for live wallpaper support ({e})"),
-    }
 }
 
 /// The shell host noticed that the shell's desktop window came or went (Explorer closed, restarted, replaced). The desktop windows are
