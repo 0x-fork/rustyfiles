@@ -1217,7 +1217,14 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
     let (title, body): (String, Vec<AnyElement>) = if page_shown {
         match at.sub {
             // a category: the cards of its sub-pages
-            None => (cat_name.to_string(), nav::subs(at.cat).into_iter().enumerate().map(|(i, info)| sub_card(p, i, info)).collect()),
+            None => {
+                let mut cards: Vec<AnyElement> = nav::subs(at.cat).into_iter().enumerate().map(|(i, info)| sub_card(p, i, info)).collect();
+                // "How rustyfiles runs" stands above General's sub-pages: the choice people ask about most (`run_mode`)
+                if at.cat == nav::Cat::General {
+                    cards.insert(0, run_mode_card(p, &s));
+                }
+                (cat_name.to_string(), cards)
+            }
             Some(sub) => {
                 let info = nav::info(sub);
                 // the path on top, when the category has a list to go back to
@@ -1532,6 +1539,132 @@ fn quick_search_cards(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement
             sw("qs-recent", p, s.quick_search_recent, |s, v| s.quick_search_recent = v),
         ),
     ]
+}
+
+/// The shell switch off: Explorer is the shell again from the next sign-in.
+fn shell_off(guard: &std::path::Path) {
+    if let Err(e) = rf_win::shell_switch::set(guard, false) {
+        log::warn!("shell switch off: {e}");
+    }
+    // the user's own bare-desktop colour back in the registry (see rf-win's `desktop_colour`)
+    if let Some(dir) = crate::settings::app_dir() {
+        std::thread::spawn(move || rf_win::desktop_colour::give_back(&dir));
+    }
+}
+
+/// The shell switch on, asked once more first (it changes what Windows starts at the next sign-in); `then` runs after a "yes".
+fn ask_shell_on(guard: std::path::PathBuf, window: &mut Window, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
+    let rx = crate::prompt::pick_rich(
+        t!("rustyfiles Windows kabuğu olsun mu?"),
+        t!("Bir sonraki oturum açışında Explorer başlamaz; masaüstü, görev çubuğu ve Başlat rustyfiles'tan gelir. Deneysel: bazı Windows parçaları (bildirimler, bazı uygulamaların açılışı) eksik kalabilir. Geri dönmek için bu anahtarı kapatıp oturumu yeniden açın; oturum açarken Shift basılı tutmak da o seferlik Explorer'ı açar.").to_string(),
+        None,
+        vec![(t!("Evet, aç").into(), crate::prompt::Kind::Primary), (t!("İptal").into(), crate::prompt::Kind::Normal)],
+        window,
+        cx,
+    );
+    cx.spawn(async move |cx| {
+        if rx.await == Ok(0) {
+            if let Err(e) = rf_win::shell_switch::set(&guard, true) {
+                log::warn!("shell switch on: {e}");
+            }
+            cx.update(|cx| {
+                // the Dock is the shell then: its switch goes on with this one (issue 1085)
+                crate::dock_page::switch_on_for_shell(cx);
+                then(cx);
+                cx.refresh_windows()
+            });
+        }
+    })
+    .detach();
+}
+
+/// The name of a mode of [`run_mode_card`].
+fn run_mode_name(m: crate::run_mode::Mode) -> &'static str {
+    use crate::run_mode::Mode;
+    match m {
+        Mode::Beside => t!("Explorer'ın yanında"),
+        Mode::Instead => t!("Explorer'ın yerine"),
+        Mode::WithDock => t!("Explorer'ın yerine, Dock'la"),
+        Mode::Shell => t!("Windows kabuğu (deneysel)"),
+    }
+}
+
+/// "How rustyfiles runs" (`run_mode`): the four set-ups people use as one choice at the top of General. Picking one sets the
+/// switches below together; they stay for fine control, and the card says "Custom" when they make no mode.
+fn run_mode_card(p: &Palette, s: &Settings) -> AnyElement {
+    use crate::run_mode::{Facts, Mode};
+    let guard = std::env::current_exe().ok().and_then(|e| rf_win::shell_switch::guard_next_to(&e)).filter(|_| !rf_win::package::is_packaged());
+    let facts: Facts = crate::run_mode::facts(
+        s,
+        crate::DEFAULT_FM.load(std::sync::atomic::Ordering::Relaxed),
+        rf_win::dialogs::starts_with_windows(),
+        guard.as_ref().map(|g| rf_win::shell_switch::is_on(g)),
+    );
+    let now = crate::run_mode::mode_of(&facts);
+    let desc = match now {
+        Some(Mode::Beside) => t!("rustyfiles bir uygulama gibi açılır; klasörler, Win+E ve Windows'un görev çubuğu Explorer'da kalır."),
+        Some(Mode::Instead) => t!("Klasörler ve Win+E rustyfiles'ta açılır; Windows'un görev çubuğu ve masaüstü kalır. rustyfiles Windows'la başlar ve arka planda bekler."),
+        Some(Mode::WithDock) => t!("Klasörler ve Win+E rustyfiles'ta açılır; Windows'un görev çubuğu yerine rustyfiles'ın Dock'u, Başlat'ı ve masaüstü gelir. Explorer arkada çalışmaya devam eder."),
+        Some(Mode::Shell) => t!("Oturum açınca Explorer hiç başlamaz; masaüstü, Dock, Başlat ve klasörler rustyfiles'tan gelir."),
+        None => t!("Anahtarlarınız (Başlangıç ve Dock ve kabuk sayfalarında) bu modlardan birine uymuyor. Bir mod seçmek onları birlikte değiştirir."),
+    };
+    let label = now.map_or(t!("Özel"), run_mode_name);
+    let modes: Vec<Mode> = Mode::ALL.into_iter().filter(|m| *m != Mode::Shell || guard.is_some()).collect();
+    let control = select_box("run-mode", p, label, move |_| {
+        modes
+            .iter()
+            .map(|&m| {
+                let guard = guard.clone();
+                Choice::new(run_mode_name(m), now == Some(m), move |window, cx| choose_run_mode(m, facts, guard.clone(), window, cx))
+            })
+            .collect()
+    });
+    card(p, L::AppWindow, t!("rustyfiles nasıl çalışsın"), Some(desc), control)
+}
+
+/// Sets what a mode of [`run_mode_card`] changes: the plain settings at once, what lives in Windows' registry off this thread, the
+/// shell switch through its own question.
+fn choose_run_mode(to: crate::run_mode::Mode, now: crate::run_mode::Facts, guard: Option<std::path::PathBuf>, window: &mut Window, cx: &mut App) {
+    let running_as_shell = rf_win::shellhost::mode::detect() == rf_win::shellhost::ShellMode::Shell;
+    let plan = crate::run_mode::plan(to, &now, running_as_shell);
+    let apply = move |cx: &mut App| {
+        settings::update(cx, |s| crate::run_mode::apply_settings(s, &plan));
+        let (fm, start) = (plan.default_fm, plan.start_with_windows);
+        if let (true, Ok(exe)) = (fm.is_some() || start.is_some(), std::env::current_exe().map(|e| rf_win::package::launch_path(&e))) {
+            std::thread::spawn(move || {
+                if let Some(on) = fm {
+                    let classes = rf_win::default_fm::CLASSES;
+                    let r = if on { rf_win::default_fm::enable(&exe.display().to_string(), classes) } else { rf_win::default_fm::disable(classes) };
+                    if let Err(e) = r {
+                        log::warn!("run mode, default file manager: {e:#}");
+                    }
+                    crate::DEFAULT_FM.store(rf_win::default_fm::is_enabled(classes), std::sync::atomic::Ordering::Relaxed);
+                }
+                if let Some(on) = start
+                    && let Err(e) = rf_win::dialogs::set_start_with_windows(&exe, on)
+                {
+                    log::warn!("run mode, start with Windows: {e}");
+                }
+            });
+        }
+        cx.refresh_windows();
+    };
+    match (plan.shell, guard) {
+        (Some(true), Some(g)) => ask_shell_on(g, window, cx, apply),
+        (Some(false), Some(g)) => {
+            shell_off(&g);
+            apply(cx);
+        }
+        _ => apply(cx),
+    }
+    if plan.dock_kept_for_now {
+        crate::prompt::notice(
+            t!("rustyfiles nasıl çalışsın"),
+            t!("Bir sonraki oturum açışında Explorer geri gelir. O zamana kadar Dock açık kalır, çünkü şu an Explorer çalışmıyor ve Dock olmadan görev çubuğu olmazdı; sonra Dock ve kabuk sayfasından kapatabilirsiniz.").to_string(),
+            window,
+            cx,
+        );
+    }
 }
 
 fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
@@ -5149,6 +5282,8 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     ]);
     part_at(out.len(), Sub::GeneralStartup);
     out.extend(vec![
+        // (also at the top of General's own page, above its sub-pages; here the search finds it)
+        run_mode_card(p, s),
         card(
             p,
             L::Power,
@@ -5378,38 +5513,11 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             switch("shell-switch", p, on, move |window, cx| {
                 let guard = guard.clone();
                 if on {
-                    if let Err(e) = rf_win::shell_switch::set(&guard, false) {
-                        log::warn!("shell switch off: {e}");
-                    }
-                    // the user's own bare-desktop colour back in the registry (see rf-win's `desktop_colour`)
-                    if let Some(dir) = crate::settings::app_dir() {
-                        std::thread::spawn(move || rf_win::desktop_colour::give_back(&dir));
-                    }
+                    shell_off(&guard);
                     window.refresh();
                     return;
                 }
-                // turning it on is asked once more: it changes what Windows starts at the next sign-in
-                let rx = crate::prompt::pick_rich(
-                    t!("rustyfiles Windows kabuğu olsun mu?"),
-                    t!("Bir sonraki oturum açışında Explorer başlamaz; masaüstü, görev çubuğu ve Başlat rustyfiles'tan gelir. Deneysel: bazı Windows parçaları (bildirimler, bazı uygulamaların açılışı) eksik kalabilir. Geri dönmek için bu anahtarı kapatıp oturumu yeniden açın; oturum açarken Shift basılı tutmak da o seferlik Explorer'ı açar.").to_string(),
-                    None,
-                    vec![(t!("Evet, aç").into(), crate::prompt::Kind::Primary), (t!("İptal").into(), crate::prompt::Kind::Normal)],
-                    window,
-                    cx,
-                );
-                cx.spawn(async move |cx| {
-                    if rx.await == Ok(0) {
-                        if let Err(e) = rf_win::shell_switch::set(&guard, true) {
-                            log::warn!("shell switch on: {e}");
-                        }
-                        cx.update(|cx| {
-                            // the Dock is the shell then: its switch goes on with this one (issue 1085)
-                            crate::dock_page::switch_on_for_shell(cx);
-                            cx.refresh_windows()
-                        });
-                    }
-                })
-                .detach();
+                ask_shell_on(guard, window, cx, |_| {});
             }),
         ));
     }
