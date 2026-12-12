@@ -1519,6 +1519,7 @@ fn quick_search_cards(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement
                     (crate::settings::WebSearch::Google, "Google".into()),
                     (crate::settings::WebSearch::Bing, "Bing".into()),
                     (crate::settings::WebSearch::DuckDuckGo, "DuckDuckGo".into()),
+                    (crate::settings::WebSearch::Brave, "Brave Search".into()),
                     (crate::settings::WebSearch::Yandex, "Yandex".into()),
                 ],
                 |s, v| s.web_search = v,
