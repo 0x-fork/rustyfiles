@@ -153,10 +153,8 @@ fn undo_op(op: UndoOp, cx: &mut App) {
                 // an item whose old place is taken goes to the shell's restore, which asks what to do
                 if !r.taken.is_empty() {
                     let wanted: Vec<String> = r.taken.iter().map(|(_, bin)| bin.to_string_lossy().to_lowercase()).collect();
-                    let items: Vec<_> = rf_win::recycle::list()?
-                        .into_iter()
-                        .filter(|it| wanted.contains(&it.parsing_path.to_lowercase()))
-                        .collect();
+                    // (the items are found from the paths themselves; listing the whole bin asked the file system for every item, issue 2113)
+                    let items = rf_win::recycle::items_by_keys(&wanted)?;
                     if !items.is_empty() {
                         rf_win::recycle::restore(&items)?;
                     }

@@ -631,7 +631,8 @@ pub fn undo_run(rec: Record, on_done: Option<crate::status_center::OnDone>, cx: 
         }
         if !rec.recycled.is_empty() {
             let wanted: Vec<String> = rec.recycled.iter().map(|(_, bin)| bin.to_string_lossy().to_lowercase()).collect();
-            let items: Vec<_> = rf_win::recycle::list()?.into_iter().filter(|it| wanted.contains(&it.parsing_path.to_lowercase())).collect();
+            // (the items are found from the paths themselves; listing the whole bin asked the file system for every item, issue 2113)
+            let items = rf_win::recycle::items_by_keys(&wanted)?;
             if items.is_empty() {
                 problems += rec.recycled.len();
             } else {

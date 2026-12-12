@@ -357,6 +357,15 @@ fn find_by_keys(folder: &IShellFolder2, wanted: &[String]) -> anyhow::Result<Vec
     Ok(found)
 }
 
+/// The items of the bin whose keys are `keys`, as the shell's listing shows them, found from the keys themselves. A key the bin
+/// does not have any more is left out. What the undo of a delete asks for instead of listing the whole bin and keeping the items
+/// whose path matched (issue 2113: that listing asks the file system for every item one after the other, minutes for a big bin).
+pub fn items_by_keys(keys: &[String]) -> anyhow::Result<Vec<RecycleItem>> {
+    let folder = bin_folder()?;
+    let found = find_by_keys(&folder, keys)?;
+    Ok(found.iter().map(|p| read_item(&folder, p.0)).collect())
+}
+
 /// Deletes exactly the items whose keys are given, for good: the shell's file engine deletes the bin's own items (built from the
 /// bin's ID list and theirs), so the item's `$R` data and `$I` record go together, and its scope is only the items found by key.
 /// No keys, or none found: an error, nothing is deleted.
@@ -913,9 +922,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// An item of the bin is found from its key alone, with nothing listed (issue 2113): the key the page holds is enough to delete
-    /// it for good, and a key the bin does not have is not found. Changes the user's bin (one file of this test goes in and is
-    /// deleted), so it runs only when asked: `cargo test -p rf-win --lib found_by_its_key -- --ignored --nocapture`.
+    /// An item of the bin is found from its key alone, with nothing listed (issue 2113): the key the page holds is enough to read
+    /// the item and to delete it for good, and a key the bin does not have is not found. Changes the user's bin (one file of this
+    /// test goes in and is deleted), so it runs only when asked:
+    /// `cargo test -p rf-win --lib found_by_its_key -- --ignored --nocapture`.
     #[test]
     #[ignore]
     fn an_item_is_found_by_its_key_without_listing_the_bin() {
@@ -924,22 +934,16 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let name = format!("rf-binkey-{}.txt", std::process::id());
         std::fs::write(dir.join(&name), b"find me").unwrap();
-        crate::fileops::delete(&[dir.join(&name)], false).unwrap();
 
-        // (the key as the page holds it: from the bin's folders, not from the shell's listing)
-        let mut key: Option<String> = None;
-        list_records(&bin_dirs_of_user(), 4096, &|| false, &mut |batch| {
-            for i in batch {
-                if i.name == name {
-                    key = Some(rf_core::recycle_bin::key_of(&i.parsing_path));
-                }
-            }
-        });
-        let key = key.expect("the file is in the bin");
+        // (what is in the bin's folders that was not there before is the item; its key is what the page holds)
+        let dirs = bin_dirs_of_user();
+        let before: HashSet<String> = keys_of_dirs(&dirs).into_iter().collect();
+        crate::fileops::delete(&[dir.join(&name)], false).unwrap();
+        let key = keys_of_dirs(&dirs).into_iter().find(|k| !before.contains(k)).expect("the file is in the bin");
         let not_there = "c:\\$recycle.bin\\no-such-user\\$rnosuchitem.txt".to_string();
 
         let (tx, rx) = std::sync::mpsc::channel();
-        let (k, g) = (key.clone(), not_there.clone());
+        let (k, g, n) = (key.clone(), not_there.clone(), name.clone());
         crate::sta::run(move |_| {
             let out = (|| -> anyhow::Result<std::time::Duration> {
                 let folder = bin_folder()?;
@@ -949,13 +953,15 @@ mod tests {
                 let names: Vec<String> = found.iter().map(|p| rf_core::recycle_bin::key_of(&display_name(&folder, p.0, SHGDN_FORPARSING))).collect();
                 anyhow::ensure!(names.contains(&k), "the item asked for was not found");
                 anyhow::ensure!(!names.contains(&g), "an item that is not in the bin was found");
+                let items = items_by_keys(&[k.clone()])?;
+                anyhow::ensure!(items.len() == 1 && items[0].name == n && rf_core::recycle_bin::key_of(&items[0].parsing_path) == k, "read back as the one item: {items:?}");
                 delete_by_keys(&[k])?;
                 Ok(took)
             })();
             let _ = tx.send(out.map_err(|e| format!("{e:#}")));
         });
         let r = rx.recv_timeout(std::time::Duration::from_secs(180)).unwrap();
-        eprintln!("found by its key and deleted: {r:?}");
+        eprintln!("found by its key, read back and deleted: {r:?}");
         let _ = std::fs::remove_dir_all(&dir);
         r.unwrap();
         assert!(!keys_of_dirs(&bin_dirs_of_user()).contains(&key), "it left the bin");
