@@ -2037,8 +2037,28 @@ fn wake_glass_poll(cx: &mut App) {
 /// (PR 1423); both from a task of the message loop, as every glass call here is made (see the module docs: letting go of the glass
 /// engine and attaching it again restyle the window, and inside an update of the app GPUI could not take the messages that brings).
 fn apply_opaque(cx: &mut App) {
+    let Some(on) = cx.try_global::<Host>().map(|h| h.prefs.opaque) else { return };
+    set_plain(cx, on);
+}
+
+/// The islands go plain (no glass) while the bar's "hide when maximized" switch is on and a window is maximized: opaque, like the
+/// taskbar in TranslucentTB's normal mode, and glass again in the background. Called whenever that state may have changed.
+pub(super) fn sync_plain(cx: &mut App) {
+    let Some((opaque, hide, zoomed)) = cx.try_global::<Host>().map(|h| {
+        (h.prefs.opaque, h.prefs.hide_maximized, h.docks.iter().any(|d| super::thin::is_zoomed_on(d.id, cx)))
+    }) else {
+        return;
+    };
+    let on = opaque || (hide && zoomed);
+    if super::look::plain() == on {
+        return;
+    }
+    set_plain(cx, on);
+}
+
+/// Turns every island's glass off (plain) or back on; the windows paint again afterwards.
+fn set_plain(cx: &mut App, on: bool) {
     let Some(host) = cx.try_global::<Host>() else { return };
-    let on = host.prefs.opaque;
     super::look::set_plain(on);
     let glasses: Vec<Rc<RefCell<IslandGlass>>> = host.docks.iter().flat_map(|d| d.placed.iter().map(|p| p.glass.clone())).collect();
     cx.spawn(async move |cx| {
