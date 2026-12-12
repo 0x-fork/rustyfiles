@@ -3698,6 +3698,13 @@ fn layout(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         ),
         card(
             p,
+            L::MousePointer,
+            t!("Ctrl+tekerlek yalnızca kaydırsın"),
+            Some(t!("Açıkken Ctrl basılıyken de tekerlek ve dokunmatik yüzey listeyi kaydırır; Ctrl+tıklamayla seçerken görünüm değişmez.")),
+            sw("ctrl-wheel-scrolls", p, s.ctrl_wheel_scrolls, |s, v| s.ctrl_wheel_scrolls = v),
+        ),
+        card(
+            p,
             L::LayoutGrid,
             t!("Varsayılan düzen"),
             Some(t!("Uyarlanabilir: çoğunlukla resim/video olan klasörler ızgarada açılır.")),

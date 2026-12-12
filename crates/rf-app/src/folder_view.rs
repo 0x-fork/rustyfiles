@@ -8568,6 +8568,10 @@ impl FolderView {
                                     if phase != DispatchPhase::Capture || !ev.modifiers.control || !bounds.contains(&ev.position) {
                                         return;
                                     }
+                                    // (Settings: Ctrl+wheel only scrolls, issue 2174)
+                                    if cx.global::<crate::settings::Settings>().ctrl_wheel_scrolls {
+                                        return;
+                                    }
                                     // (with Shift held the wheel arrives as a sideways scroll; a mouse's notch comes as the lines Windows
                                     // scrolls for one, 3 out of the box, and is one step, as in Explorer: issue 333, a notch skipped two
                                     // layouts)
