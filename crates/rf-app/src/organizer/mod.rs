@@ -630,7 +630,7 @@ pub fn undo_run(rec: Record, on_done: Option<crate::status_center::OnDone>, cx: 
             log::warn!("organizer undo: {}: {}", f.path.display(), f.message);
         }
         if !rec.recycled.is_empty() {
-            let wanted: Vec<String> = rec.recycled.iter().map(|(_, bin)| bin.to_string_lossy().to_lowercase()).collect();
+            let wanted: Vec<String> = rec.recycled.iter().map(|(_, bin)| bin.to_string_lossy().into_owned()).collect();
             // (the items are found from the paths themselves; listing the whole bin asked the file system for every item, issue 2113)
             let items = rf_win::recycle::items_by_keys(&wanted)?;
             if items.is_empty() {

@@ -4,7 +4,7 @@
 //! One feed for all the docks of the process: the bin's folders are watched as the desktop does (`rf_win::desktop::binwatch`), the
 //! state is read from those folders after each change, and a slow check every [`RECHECK_EVERY`] asks again and also
 //! watches a bin folder that did not exist before (a drive's first delete makes it). Islands observe [`BinState`] and ask for the bin's
-//! icon again only when the state turns. READ-ONLY: nothing in the bin is listed, opened or touched.
+//! icon again only when the state turns. Only the first valid pair is needed.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -54,7 +54,7 @@ pub(super) fn start(cx: &mut App) {
                     // (issue 2113: the folders, not the shell. `SHQueryRecycleBin` on the shared shell thread took that thread for half an
                     // hour with a bin of 125,000 items, and the start menu's app list waits on the same thread)
                     let dirs = rf_win::desktop::binwatch::existing_bin_dirs();
-                    let full = rf_win::recycle::has_records(&dirs);
+                    let full = rf_win::recycle::is_full();
                     (dirs, full)
                 })
                 .await;
@@ -71,7 +71,7 @@ pub(super) fn start(cx: &mut App) {
                 }
             }
             cx.update(|cx| {
-                if cx.try_global::<BinState>().is_some_and(|s| s.full != Some(full)) {
+                if let Some(full) = full && cx.try_global::<BinState>().is_some_and(|s| s.full != Some(full)) {
                     log::info!("dock: the recycle bin is {} now", if full { "full" } else { "empty" });
                     // a picture another dock made a moment ago is of the old state
                     super::icons::forget_shared(&icon_key());

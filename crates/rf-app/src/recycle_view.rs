@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use futures::StreamExt;
+use futures::{SinkExt, StreamExt};
 use gpui_kit::assets::IconName as L;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarHandle};
@@ -89,7 +89,7 @@ struct Band {
 pub struct RecycleView {
     /// Shared with the background task that puts the rows in order (the search box asks for it at every key, and a bin of 130,000
     /// items takes a moment to filter and sort: that must not hold the interface thread).
-    items: Arc<Vec<RecycleItem>>,
+    items: Rows,
     /// The rows shown: indices into `items`, filtered and in sort order.
     order: Vec<usize>,
     /// Indices into `items`.
@@ -117,14 +117,15 @@ pub struct RecycleView {
     /// The search box (made at the first draw: it needs the window).
     search: Option<Entity<InputState>>,
     _search_sub: Option<Subscription>,
-    loading: bool,
-    busy: bool,
+    activity: Activity,
+    incomplete: bool,
+    sort_lock: Arc<futures::lock::Mutex<()>>,
     _task: Option<Task<()>>,
     /// Tells the reading of the bin that is still going to stop (a new `reload` replaces it).
     cancel: Option<Arc<AtomicBool>>,
     /// Counts the readings of the bin, so that what an older one sends is not taken for the newer one's.
     load_gen: u64,
-    /// Counts the orderings asked for, so that an answer that is not the newest is dropped (and its work not even done).
+    /// Rejects obsolete search results, including those waiting for the previous sort to finish.
     arrange_gen: Arc<AtomicU64>,
     /// The view takes the keyboard once, so Delete and Shift+Delete reach it (and not the folder list behind it).
     focus: FocusHandle,
@@ -141,7 +142,7 @@ pub struct RecycleView {
 
 /// The rows to show: those matching `query` (name or original location, case-insensitive), by
 /// `col` (`desc` = the other way round; names break ties).
-fn arrange(items: &[RecycleItem], query: &str, col: Col, desc: bool) -> Vec<usize> {
+fn arrange(items: &Rows, query: &str, col: Col, desc: bool) -> Vec<usize> {
     let q = rf_core::entry::fold_case(query.trim());
     let mut v: Vec<usize> = (0..items.len()).filter(|&i| matches(&items[i], &q)).collect();
     v.sort_by(|&a, &b| {
@@ -166,10 +167,70 @@ fn matches(it: &RecycleItem, q: &str) -> bool {
 /// How many items the reading of the bin hands to the page at a time.
 const BATCH: usize = 1000;
 
-/// What the reading of the bin sends to the page: some items, or the end with the order the rows are to be shown in.
-enum Loaded {
-    Items(Vec<RecycleItem>),
-    Done { order: Vec<usize>, unreadable: usize },
+#[derive(Default)]
+struct Activity {
+    loading: bool,
+    busy: bool,
+    arranging: bool,
+}
+
+impl Activity {
+    fn begin_load(&mut self) {
+        self.loading = true;
+        self.arranging = false;
+    }
+
+    fn blocked(&self) -> bool {
+        self.busy || self.arranging
+    }
+}
+
+/// A search snapshot shares immutable batches with the list. Only the last batch can be short (issue 2113).
+#[derive(Clone, Default)]
+struct Rows {
+    batches: Vec<Arc<[RecycleItem]>>,
+    len: usize,
+    total: u64,
+}
+
+impl Rows {
+    fn push(&mut self, batch: Vec<RecycleItem>) {
+        debug_assert!(self.len % BATCH == 0 && batch.len() <= BATCH);
+        self.len += batch.len();
+        self.total = batch.iter().fold(self.total, |sum, item| sum.saturating_add(item.size));
+        self.batches.push(batch.into());
+    }
+
+    fn append_visible(&mut self, batch: Vec<RecycleItem>, query: &str, shown: &mut Vec<usize>) {
+        let q = rf_core::entry::fold_case(query.trim());
+        let from = self.len;
+        self.push(batch);
+        shown.extend((from..self.len).filter(|&i| matches(&self[i], &q)));
+    }
+
+    fn len(&self) -> usize { self.len }
+    fn is_empty(&self) -> bool { self.len == 0 }
+
+    fn get(&self, i: usize) -> Option<&RecycleItem> {
+        self.batches.get(i / BATCH)?.get(i % BATCH)
+    }
+}
+
+impl std::ops::Index<usize> for Rows {
+    type Output = RecycleItem;
+    fn index(&self, i: usize) -> &Self::Output {
+        &self.batches[i / BATCH][i % BATCH]
+    }
+}
+
+/// Batches appended since the snapshot already used this query. An older request may never publish its rows.
+fn apply_order(current: u64, turn: u64, shown: &mut Vec<usize>, previous_len: usize, mut order: Vec<usize>) -> bool {
+    if current != turn {
+        return false;
+    }
+    order.extend_from_slice(&shown[previous_len..]);
+    *shown = order;
+    true
 }
 
 impl RecycleView {
@@ -177,7 +238,7 @@ impl RecycleView {
         // (an icon arrives later than the row: the page draws again when the cache has news)
         let _images_sub = cx.observe(&images, |_, _, cx| cx.notify());
         let mut this = Self {
-            items: Arc::new(Vec::new()),
+            items: Rows::default(),
             order: Vec::new(),
             selected: HashSet::new(),
             anchor: None,
@@ -196,8 +257,9 @@ impl RecycleView {
             column_resize: None,
             search: None,
             _search_sub: None,
-            loading: true,
-            busy: false,
+            activity: Activity::default(),
+            incomplete: false,
+            sort_lock: Arc::new(futures::lock::Mutex::new(())),
             _task: None,
             cancel: None,
             load_gen: 0,
@@ -227,132 +289,115 @@ impl RecycleView {
         let reading = self.load_gen;
         // (an ordering still on its way is for rows that are gone now)
         self.arrange_gen.fetch_add(1, Ordering::Relaxed);
-        self.loading = true;
-        self.items = Arc::new(Vec::new());
+        self.activity.begin_load();
+        self.incomplete = false;
+        self.items = Rows::default();
         self.order.clear();
         self.selected.clear();
-        let sort = self.sort;
-        let query = self.query(cx);
-        let query_of_the_end = query.clone();
-        let (tx, mut rx) = futures::channel::mpsc::unbounded::<Loaded>();
+        self.reset_gesture();
+        // Bound the queue when disk reads run ahead of painting. Closing the receiver releases a blocked send.
+        let (mut tx, mut rx) = futures::channel::mpsc::channel(3);
         let work = cx.background_spawn(async move {
-            let mut all: Vec<RecycleItem> = Vec::new();
-            let mut unreadable = 0;
-            let dirs = rf_win::recycle::bin_dirs_of_user();
-            if dirs.is_empty() {
-                // (no bin folder of this user can be read: the shell's own listing, as before)
-                rf_win::shell::ensure_com();
-                if let Ok(items) = rf_win::recycle::list() {
-                    all.extend(items.iter().cloned());
-                    let _ = tx.unbounded_send(Loaded::Items(items));
+            rf_win::recycle::load_records(BATCH, &|| cancel.load(Ordering::Relaxed), &mut |batch| {
+                if futures::executor::block_on(tx.send(batch)).is_err() {
+                    cancel.store(true, Ordering::Relaxed);
                 }
-            } else {
-                unreadable = rf_win::recycle::list_records(&dirs, BATCH, &|| cancel.load(Ordering::Relaxed), &mut |batch| {
-                    all.extend(batch.iter().cloned());
-                    let _ = tx.unbounded_send(Loaded::Items(batch));
-                });
-            }
-            if cancel.load(Ordering::Relaxed) {
-                return;
-            }
-            let order = arrange(&all, &query, sort.0, sort.1);
-            let _ = tx.unbounded_send(Loaded::Done { order, unreadable });
+            })
         });
         self._task = Some(cx.spawn(async move |this, cx| {
-            while let Some(msg) = rx.next().await {
-                match msg {
-                    Loaded::Items(batch) => {
-                        let _ = this.update(cx, |v, cx| {
-                            if v.load_gen == reading {
-                                v.push_batch(batch, cx);
-                            }
-                        });
+            while let Some(batch) = rx.next().await {
+                if this.update(cx, |v, cx| {
+                    if v.load_gen == reading {
+                        v.push_batch(batch, cx);
                     }
-                    Loaded::Done { order, unreadable } => {
-                        let _ = this.update(cx, |v, cx| {
-                            if v.load_gen == reading {
-                                v.finish_loading(order, unreadable, (sort, query_of_the_end.as_str()), cx);
-                            }
-                        });
-                    }
+                }).is_err() {
+                    return;
                 }
             }
-            let _ = work.await;
+            let result = work.await;
+            let _ = this.update(cx, |v, cx| {
+                if v.load_gen != reading {
+                    return;
+                }
+                v.activity.loading = false;
+                // A command may have started while the first rows were visible. Only its completion clears busy.
+                let complete = match result {
+                    Ok(report) => {
+                        if report.skipped + report.errors > 0 {
+                            log::warn!("recycle bin: {} invalid pairs, {} read errors", report.skipped, report.errors);
+                        }
+                        report.errors == 0
+                    }
+                    Err(e) => {
+                        log::warn!("recycle bin: {e:#}");
+                        false
+                    }
+                };
+                if complete || !v.items.is_empty() {
+                    crate::workspace::set_recycle_full(!v.items.is_empty(), cx);
+                }
+                v.incomplete = !complete;
+                v.rearrange(false, cx);
+                cx.notify();
+            });
         }));
         cx.notify();
     }
 
-    /// What the search box holds.
+    fn reset_gesture(&mut self) {
+        self.anchor = None;
+        self.sweep = None;
+        self.drag_from = None;
+        self.band = None;
+    }
+
     fn query(&self, cx: &App) -> String {
         self.search.as_ref().map(|s| s.read(cx).value().to_string()).unwrap_or_default()
     }
 
-    /// Some items of the bin that have just been read: they are shown at once, in the order they came in (the whole list is put
-    /// in order when the reading is over).
     fn push_batch(&mut self, batch: Vec<RecycleItem>, cx: &mut Context<Self>) {
-        let q = rf_core::entry::fold_case(self.query(cx).trim());
-        let from = self.items.len();
-        // (copies the items only while an ordering made a moment ago still holds them)
-        Arc::make_mut(&mut self.items).extend(batch);
-        let shown: Vec<usize> = (from..self.items.len()).filter(|&i| matches(&self.items[i], &q)).collect();
-        self.order.extend(shown);
+        self.items.append_visible(batch, &self.query(cx), &mut self.order);
         cx.notify();
     }
 
-    /// The reading of the bin is over: the rows are put in the order that was made for the search and the sort the reading
-    /// started with, unless one of them was changed meanwhile.
-    fn finish_loading(&mut self, order: Vec<usize>, unreadable: usize, asked: ((Col, bool), &str), cx: &mut Context<Self>) {
-        self.loading = false;
-        self.busy = false;
-        if asked == (self.sort, self.query(cx).as_str()) {
-            self.order = order;
-            // an item filtered away is not acted on
-            let shown: HashSet<usize> = self.order.iter().copied().collect();
-            self.selected.retain(|i| shown.contains(i));
-        } else {
-            self.rearrange(cx);
-        }
-        if unreadable > 0 {
-            log::warn!("recycle bin: {unreadable} records could not be read");
-        }
-        let full = !self.items.is_empty();
-        crate::workspace::set_recycle_full(full, cx);
-        cx.notify();
+    fn display_status(&self) -> Option<(String, bool)> {
+        self.status.clone().or_else(|| self.incomplete.then(|| (t!("Geri Dönüşüm Kutusu'nun tamamı okunamadı").to_string(), true)))
     }
 
-    /// Puts the rows in order for the search box and the sort, off the interface thread (issue 2113): a bin of 130,000 items takes a moment to
-    /// filter and sort, and the search box asks for it at every key. Until the answer comes the rows stay as they were; an answer
-    /// that is not the newest any more (or that was made for rows that have changed since) is dropped, and its work not even done.
-    fn rearrange(&mut self, cx: &mut Context<Self>) {
-        if self.loading {
-            // (the rows are still coming: what arrives is filtered by the search as it is now, and the whole list is put in order
-            // when the reading is over; an ordering made for half a list would be thrown away at the next batch)
-            return;
-        }
+    // Issue 2113: re-filter the existing rows even during loading. Do not act on an old selection
+    // while the query is changing. A final pass sorts the whole list after the last batch.
+    fn rearrange(&mut self, typing: bool, cx: &mut Context<Self>) {
         let turn = self.arrange_gen.fetch_add(1, Ordering::Relaxed) + 1;
-        let items = Arc::clone(&self.items);
-        let len = items.len();
+        self.activity.arranging = true;
+        self.reset_gesture();
+        if typing {
+            self.order.clear();
+            self.selected.clear();
+        }
+        let previous_len = self.order.len();
+        let items = self.items.clone();
         let (query, sort) = (self.query(cx), self.sort);
         let newest = Arc::clone(&self.arrange_gen);
+        let lock = Arc::clone(&self.sort_lock);
         cx.spawn(async move |this, cx| {
-            let order = cx
-                .background_spawn(async move {
-                    if newest.load(Ordering::Relaxed) != turn {
-                        return None;
-                    }
-                    Some(arrange(items.as_slice(), &query, sort.0, sort.1))
-                })
-                .await;
+            if typing {
+                cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
+            }
+            if newest.load(Ordering::Relaxed) != turn {
+                return;
+            }
+            let order = cx.background_spawn(async move {
+                // At most one full sort per view. Waiting requests check their generation again.
+                let _guard = lock.lock().await;
+                (newest.load(Ordering::Relaxed) == turn).then(|| arrange(&items, &query, sort.0, sort.1))
+            }).await;
             let Some(order) = order else { return };
             let _ = this.update(cx, |v, cx| {
-                if v.arrange_gen.load(Ordering::Relaxed) != turn || v.items.len() != len {
-                    return;
+                if apply_order(v.arrange_gen.load(Ordering::Relaxed), turn, &mut v.order, previous_len, order) {
+                    v.activity.arranging = false;
+                    v.reset_gesture();
+                    cx.notify();
                 }
-                v.order = order;
-                // an item filtered away is not acted on
-                let shown: HashSet<usize> = v.order.iter().copied().collect();
-                v.selected.retain(|i| shown.contains(i));
-                cx.notify();
             });
         })
         .detach();
@@ -367,7 +412,7 @@ impl RecycleView {
                 let s = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Kutuda ara")));
                 self._search_sub = Some(cx.subscribe(&s, |this, _, ev: &InputEvent, cx| {
                     if let InputEvent::Change = ev {
-                        this.rearrange(cx);
+                        this.rearrange(true, cx);
                         cx.notify();
                     }
                 }));
@@ -381,14 +426,14 @@ impl RecycleView {
     /// commands, its search box, its count and the last command's answer).
     pub(crate) fn bar(&self) -> BinBar {
         BinBar {
-            has_sel: !rf_core::recycle_bin::command_targets(&self.order, &self.selected).is_empty(),
-            busy: self.busy,
-            loading: self.loading,
+            has_sel: !self.selected.is_empty(),
+            busy: self.activity.blocked(),
+            loading: self.activity.loading,
             empty: self.items.is_empty(),
             count: self.items.len(),
             shown: self.order.len(),
-            total: self.items.iter().map(|i| i.size).sum(),
-            status: self.status.clone(),
+            total: self.items.total,
+            status: self.display_status(),
         }
     }
 
@@ -396,27 +441,35 @@ impl RecycleView {
     /// sizes start with the newest / biggest).
     fn sort_by(&mut self, col: Col, cx: &mut Context<Self>) {
         self.sort = if self.sort.0 == col { (col, !self.sort.1) } else { (col, matches!(col, Col::Deleted | Col::Size)) };
-        self.rearrange(cx);
+        self.rearrange(false, cx);
         cx.notify();
     }
 
     fn run(&mut self, cx: &mut Context<Self>, f: impl FnOnce() -> anyhow::Result<()> + Send + 'static) {
-        self.busy = true;
+        self.activity.busy = true;
         let work = cx.background_spawn(async move {
             rf_win::shell::ensure_com();
-            if let Err(e) = f() {
-                log::warn!("recycle: {e:#}");
-            }
+            f()
         });
         cx.spawn(async move |this, cx| {
-            work.await;
-            let _ = this.update(cx, |v, cx| v.reload(cx));
+            let result = work.await;
+            let _ = this.update(cx, |v, cx| {
+                if let Err(e) = result {
+                    log::warn!("recycle: {e:#}");
+                    v.status = Some((e.to_string(), true));
+                }
+                v.activity.busy = false;
+                v.reload(cx);
+            });
         })
         .detach();
         cx.notify();
     }
 
     pub(crate) fn restore_selected(&mut self, cx: &mut Context<Self>) {
+        if self.activity.blocked() {
+            return;
+        }
         // (only rows that are shown: the same rule as the deletion's)
         let items: Vec<RecycleItem> = rf_core::recycle_bin::command_targets(&self.order, &self.selected).into_iter().filter_map(|i| self.items.get(i).cloned()).collect();
         if !items.is_empty() {
@@ -429,10 +482,13 @@ impl RecycleView {
     /// restored there under their own names. The bin is read again when the drag is over, and once more a moment later (a drop on one
     /// of our windows restores on the shell's thread after the drag has ended).
     fn drag_rows_out(&mut self, cx: &mut Context<Self>) {
+        if self.activity.blocked() {
+            return;
+        }
         let keys: Vec<String> = rf_core::recycle_bin::command_targets(&self.order, &self.selected)
             .into_iter()
             .filter_map(|i| self.items.get(i))
-            .map(|it| rf_core::recycle_bin::key_of(&it.parsing_path))
+            .map(|it| it.parsing_path.clone())
             .collect();
         if keys.is_empty() {
             return;
@@ -441,6 +497,8 @@ impl RecycleView {
         unsafe {
             let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
         }
+        self.activity.busy = true;
+        cx.notify();
         rf_win::dnd::drag_asked();
         let (tx, rx) = futures::channel::oneshot::channel::<()>();
         rf_win::sta::run_drag(move |owner| {
@@ -450,34 +508,54 @@ impl RecycleView {
             let _ = tx.send(());
         });
         cx.spawn(async move |this, cx| {
-            if rx.await.is_err() {
-                return;
+            let completed = rx.await.is_ok();
+            let Ok(reading) = this.update(cx, |v, cx| {
+                v.activity.busy = false;
+                v.reload(cx);
+                v.load_gen
+            }) else { return };
+            if completed {
+                cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+                let _ = this.update(cx, |v, cx| {
+                    if v.load_gen == reading && !v.activity.busy {
+                        v.reload(cx);
+                    }
+                });
             }
-            let _ = this.update(cx, |v, cx| v.reload(cx));
-            cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
-            let _ = this.update(cx, |v, cx| v.reload(cx));
         })
         .detach();
     }
 
     /// Ctrl+X: the selected items go to the clipboard to be pasted into another folder (`rf_win::recycle::cut`).
     fn cut_selected(&mut self, cx: &mut Context<Self>) {
+        if self.activity.blocked() {
+            return;
+        }
         let items: Vec<RecycleItem> = rf_core::recycle_bin::command_targets(&self.order, &self.selected).into_iter().filter_map(|i| self.items.get(i).cloned()).collect();
         if items.is_empty() {
             return;
         }
         self.status = None;
-        // (on the shell thread, where the bin's verbs run)
+        self.activity.busy = true;
+        let (tx, rx) = futures::channel::oneshot::channel();
         rf_win::sta::run(move |_| {
-            if let Err(e) = rf_win::recycle::cut(&items) {
-                log::warn!("recycle bin: cut: {e:#}");
-            }
+            let _ = tx.send(rf_win::recycle::cut(&items));
         });
+        cx.spawn(async move |this, cx| {
+            let result = rx.await;
+            let _ = this.update(cx, |v, cx| {
+                v.activity.busy = false;
+                if let Ok(Err(e)) = result {
+                    v.status = Some((e.to_string(), true));
+                }
+                cx.notify();
+            });
+        }).detach();
         cx.notify();
     }
 
     pub(crate) fn empty_bin(&mut self, cx: &mut Context<Self>) {
-        if self.items.is_empty() || self.busy {
+        if self.items.is_empty() || self.activity.blocked() {
             return;
         }
         self.status = None;
@@ -498,7 +576,7 @@ impl RecycleView {
 
     /// "Kalıcı olarak sil": asks (our dialog: how many items, that it cannot be undone), then deletes exactly the selected, shown items.
     pub fn delete_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.settings.is_some() {
+        if self.activity.blocked() || self.settings.is_some() {
             return;
         }
         let rows = rf_core::recycle_bin::command_targets(&self.order, &self.selected);
@@ -507,7 +585,9 @@ impl RecycleView {
         }
         let facts = rf_core::recycle_bin::delete_facts(rows.iter().map(|&i| (self.items[i].is_dir, self.items[i].size)));
         let name = (rows.len() == 1).then(|| self.items[rows[0]].name.clone());
-        let keys: Vec<String> = rows.iter().map(|&i| rf_core::recycle_bin::key_of(&self.items[i].parsing_path)).collect();
+        let keys: Vec<String> = rows.iter().map(|&i| self.items[i].parsing_path.clone()).collect();
+        let reading = self.load_gen;
+        let query = self.query(cx);
         let me = cx.entity().downgrade();
         crate::prompt::show(
             recycle_text::delete_title(),
@@ -515,8 +595,15 @@ impl RecycleView {
             None,
             vec![
                 crate::prompt::Button::new(t!("Kalıcı olarak sil"), crate::prompt::Kind::Danger, move |_, _, cx| {
-                    let _ = me.update(cx, |v, cx| v.delete_now(keys.clone(), cx));
-                    Ok(())
+                    // Sorting the last batch may have completed while the prompt was open. The same
+                    // query and listing still identify the confirmed paths, even in a different order.
+                    me.update(cx, |v, cx| {
+                        if v.activity.busy || v.load_gen != reading || v.query(cx) != query {
+                            return Err(t!("Liste değişti. Öğeleri yeniden seçin.").to_string());
+                        }
+                        v.delete_now(keys.clone(), cx);
+                        Ok(())
+                    }).unwrap_or(Ok(()))
                 }),
                 crate::prompt::Button::cancel(),
             ],
@@ -528,15 +615,16 @@ impl RecycleView {
     /// The deletion itself, off the UI thread; the list is read again and the status line says what happened (counted from the
     /// bin's listing before and after, not from the shell's answer alone).
     fn delete_now(&mut self, keys: Vec<String>, cx: &mut Context<Self>) {
-        self.busy = true;
+        self.activity.busy = true;
         self.status = None;
-        let work = cx.background_spawn(async move { rf_core::recycle_bin::delete_through(&rf_win::recycle::ShellBin, &keys) });
+        let work = cx.background_spawn(async move { rf_core::recycle_bin::delete_through(&rf_win::recycle::ShellBin::new(&keys), &keys) });
         cx.spawn(async move |this, cx| {
             let report = work.await;
             if report.error.is_some() || report.collateral > 0 {
                 log::warn!("recycle delete: requested {}, deleted {}, left {}, collateral {}, error {:?}", report.requested, report.deleted, report.left, report.collateral, report.error);
             }
             let _ = this.update(cx, |v, cx| {
+                v.activity.busy = false;
                 v.status = Some(recycle_text::delete_status(&report));
                 v.reload(cx);
             });
@@ -578,7 +666,7 @@ impl RecycleView {
             }
             cx.notify();
         }
-        let has_sel = !rf_core::recycle_bin::command_targets(&self.order, &self.selected).is_empty() && !self.busy;
+        let has_sel = !self.selected.is_empty() && !self.activity.blocked();
         let me = cx.entity().downgrade();
         let mut items = Vec::new();
         {
@@ -826,7 +914,7 @@ impl Render for RecycleView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.row_hit = false;
         let p = Palette::for_window(window);
-        let total: u64 = self.items.iter().map(|i| i.size).sum();
+        let total: u64 = self.items.total;
         let has_sel = !self.selected.is_empty();
         let search = self.search_box(window, cx);
         let filtered = self.order.len() != self.items.len();
@@ -903,7 +991,7 @@ impl Render for RecycleView {
                 v_flex()
                     .flex_1()
                     .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(t!("Geri Dönüşüm Kutusu")))
-                    .child(div().text_xs().text_color(p.text_secondary).child(if self.loading {
+                    .child(div().text_xs().text_color(p.text_secondary).child(if self.activity.loading {
                         // (the bin is still being read: what it says is what has been read so far)
                         format!("{} · {}", t!("Yükleniyor…"), crate::i18n::items(self.items.len()))
                     } else if filtered {
@@ -911,7 +999,7 @@ impl Render for RecycleView {
                     } else {
                         format!("{} · {}", crate::i18n::items(self.items.len()), format::size(total))
                     }))
-                    .children(self.status.as_ref().map(|(s, problem)| {
+                    .children(self.display_status().as_ref().map(|(s, problem)| {
                         div().text_xs().text_color(if *problem { p.danger } else { p.text_secondary }).child(s.clone())
                     })),
             )
@@ -928,24 +1016,26 @@ impl Render for RecycleView {
                     .child(crate::text_menu::input(&search).appearance(false).cleanable(true)),
             )
             .child(
-                button("rb-restore", L::Undo2, t!("Geri yükle"), has_sel && !self.busy, &p)
-                    .when(has_sel && !self.busy, |b| b.on_click(cx.listener(|this, _, _, cx| this.restore_selected(cx)))),
+                button("rb-restore", L::Undo2, t!("Geri yükle"), has_sel && !self.activity.blocked(), &p)
+                    .when(has_sel && !self.activity.blocked(), |b| b.on_click(cx.listener(|this, _, _, cx| this.restore_selected(cx)))),
             )
             .child(
-                button("rb-delete", L::TrashOff, t!("Kalıcı olarak sil"), has_sel && !self.busy, &p)
-                    .when(has_sel && !self.busy, |b| b.on_click(cx.listener(|this, _, window, cx| this.delete_selected(window, cx)))),
+                button("rb-delete", L::TrashOff, t!("Kalıcı olarak sil"), has_sel && !self.activity.blocked(), &p)
+                    .when(has_sel && !self.activity.blocked(), |b| b.on_click(cx.listener(|this, _, window, cx| this.delete_selected(window, cx)))),
             )
             .child(
                 // (a greyed button takes no click: an empty bin asked whether to empty it, issue 409)
-                button("rb-empty", L::Trash, t!("Kutuyu boşalt"), !self.items.is_empty() && !self.busy, &p)
-                    .when(!self.items.is_empty() && !self.busy, |b| b.on_click(cx.listener(|this, _, _, cx| this.empty_bin(cx)))),
+                button("rb-empty", L::Trash, t!("Kutuyu boşalt"), !self.items.is_empty() && !self.activity.blocked(), &p)
+                    .when(!self.items.is_empty() && !self.activity.blocked(), |b| b.on_click(cx.listener(|this, _, _, cx| this.empty_bin(cx)))),
             )
             .child(
                 button("rb-settings", L::Settings, t!("Ayarlar"), true, &p).on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
             ));
 
-        let body: AnyElement = if self.loading && self.items.is_empty() {
+        let body: AnyElement = if (self.activity.loading && self.items.is_empty()) || (self.activity.arranging && self.order.is_empty()) {
             div().p_6().text_sm().text_color(p.text_secondary).child(t!("Yükleniyor…")).into_any_element()
+        } else if self.items.is_empty() && self.incomplete {
+            div().p_6().text_sm().text_color(p.text_secondary).child(t!("Geri Dönüşüm Kutusu'nun tamamı okunamadı")).into_any_element()
         } else if self.items.is_empty() {
             v_flex()
                 .flex_1()
@@ -1133,10 +1223,12 @@ impl Render for RecycleView {
             .on_action(cx.listener(|this, _: &DeletePermanently, window, cx| this.delete_key(window, cx)))
             // Ctrl+A and "invert selection": every row that is shown (what the search box hides is left alone)
             .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
+                if this.activity.blocked() { return; }
                 this.selected = this.order.iter().copied().collect();
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &InvertSelection, _, cx| {
+                if this.activity.blocked() { return; }
                 this.selected = rf_core::recycle_bin::inverted(&this.order, &this.selected);
                 cx.notify();
             }))
@@ -1236,6 +1328,67 @@ mod tests {
     }
 
     #[test]
+    fn a_new_query_excludes_old_rows_and_keeps_matches_arriving_during_the_search() {
+        use super::{BATCH, Rows, apply_order};
+        let mut items = Rows::default();
+        let mut shown = Vec::new();
+        let mut batch = vec![item("old.log", "", 0, 3); BATCH];
+        batch[5].name = "old.txt".to_string();
+        items.append_visible(batch, "", &mut shown);
+        let snapshot = items.clone();
+        let previous_len = shown.len();
+        items.append_visible(vec![item("new.txt", "", 1, 5), item("new.log", "", 2, 4)], "txt", &mut shown);
+        assert_eq!(items.total, 3 * BATCH as u64 + 9);
+        assert_eq!(snapshot.len(), BATCH);
+        assert!(apply_order(2, 2, &mut shown, previous_len, arrange(&snapshot, "txt", Col::Name, false)));
+        let selected = shown.iter().copied().collect();
+        assert_eq!(rf_core::recycle_bin::command_targets(&shown, &selected), [5, BATCH]);
+        assert!(!apply_order(2, 1, &mut shown, previous_len, vec![0]));
+        assert_eq!(shown, [5, BATCH]);
+        assert_eq!(arrange(&items, "txt", Col::Name, false), [BATCH, 5]);
+    }
+
+    #[test]
+    fn a_large_listing_can_be_filtered_and_cleared_across_batch_boundaries() {
+        use super::{BATCH, Rows, apply_order};
+        let mut items = Rows::default();
+        let mut shown = Vec::new();
+        let count = 132_609;
+        for start in (0..count).step_by(BATCH) {
+            let batch = (start..(start + BATCH).min(count)).map(|i| {
+                item(if i % BATCH == 0 { "match.txt" } else { "other.log" }, "", i as i64, 7)
+            }).collect();
+            items.append_visible(batch, "txt", &mut shown);
+        }
+        assert_eq!(shown.len(), 133);
+        assert_eq!(items.total, count as u64 * 7);
+        assert_eq!(items[count - 1].deleted_ms, (count - 1) as i64);
+        let previous_len = shown.len();
+        assert!(apply_order(3, 3, &mut shown, previous_len, arrange(&items, "", Col::Deleted, true)));
+        assert_eq!(shown.len(), count);
+        assert_eq!(shown[0], count - 1);
+    }
+
+    #[test]
+    fn a_reload_and_late_sort_cannot_release_an_active_command() {
+        let mut activity = super::Activity::default();
+        activity.begin_load();
+        assert!(!activity.blocked());
+        activity.busy = true;
+        activity.begin_load();
+        activity.loading = false;
+        assert!(activity.blocked());
+        activity.arranging = true;
+        activity.busy = false;
+        assert!(activity.blocked());
+        activity.arranging = false;
+        assert!(!activity.blocked());
+        let mut shown = Vec::new();
+        assert!(!super::apply_order(9, 8, &mut shown, 100, vec![99]));
+        assert!(shown.is_empty());
+    }
+
+    #[test]
     fn a_zip_in_the_bin_is_drawn_as_an_archive_and_a_folder_as_a_folder() {
         use super::row_icon;
         use gpui_kit::assets::IconName as L;
@@ -1252,7 +1405,8 @@ mod tests {
 
     #[test]
     fn the_list_sorts_by_a_column_and_filters_by_name_or_location() {
-        let items = [item("rapor 10.pdf", r"C:\Belgeler", 300, 5), item("Rapor 2.pdf", r"D:\İş", 100, 50), item("foto.jpg", r"C:\Resimler", 200, 500)];
+        let mut items = super::Rows::default();
+        items.push(vec![item("rapor 10.pdf", r"C:\Belgeler", 300, 5), item("Rapor 2.pdf", r"D:\İş", 100, 50), item("foto.jpg", r"C:\Resimler", 200, 500)]);
         assert_eq!(arrange(&items, "", Col::Deleted, true), vec![0, 2, 1]);
         assert_eq!(arrange(&items, "", Col::Size, false), vec![0, 1, 2]);
         // names the natural way: 2 before 10, whatever the case

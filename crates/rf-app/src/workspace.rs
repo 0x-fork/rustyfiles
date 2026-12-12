@@ -4019,7 +4019,7 @@ impl Workspace {
                     let restored = cx
                         .background_spawn(async {
                             rf_win::shell::ensure_com();
-                            let last = rf_win::recycle::list().map(|all| all.into_iter().max_by_key(|it| it.deleted_ms));
+                            let last = rf_win::recycle::latest_item();
                             match last {
                                 Ok(Some(it)) => match rf_win::recycle::restore(std::slice::from_ref(&it)) {
                                     Ok(_) => true,

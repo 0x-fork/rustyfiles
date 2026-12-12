@@ -170,7 +170,7 @@ impl LastKnown {
 /// thread for a bin of 125,000 items, and everything else that waits on the thread (the start menu's app list, the dock's
 /// icons, the context menus) waited with it.
 fn ask_the_bin_folders() -> Option<bool> {
-    Some(crate::recycle::has_records(&crate::desktop::binwatch::existing_bin_dirs()))
+    crate::recycle::is_full()
 }
 
 /// The real settings: the registry, and the Recycle Bin from its own folders.

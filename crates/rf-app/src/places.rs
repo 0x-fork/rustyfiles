@@ -551,8 +551,8 @@ impl Places {
     /// shell's `SHQueryRecycleBin`: that walked every item, and a bin of 130,000 items took a core for half an hour.
     pub fn refresh_recycle_icon(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let full = cx.background_spawn(async { rf_win::recycle::has_records(&rf_win::desktop::binwatch::existing_bin_dirs()) }).await;
-            let _ = this.update(cx, |places, cx| places.set_recycle_full(full, cx));
+            let full = cx.background_spawn(async { rf_win::recycle::is_full() }).await;
+            let _ = this.update(cx, |places, cx| if let Some(full) = full { places.set_recycle_full(full, cx) });
         })
         .detach();
     }
@@ -569,8 +569,8 @@ impl Places {
 
         self._recycle_task = Some(cx.spawn(async move |this, cx| {
             loop {
-                let full = cx.background_spawn(async { rf_win::recycle::has_records(&rf_win::desktop::binwatch::existing_bin_dirs()) }).await;
-                if this.update(cx, |places, cx| places.set_recycle_full(full, cx)).is_err() {
+                let full = cx.background_spawn(async { rf_win::recycle::is_full() }).await;
+                if this.update(cx, |places, cx| if let Some(full) = full { places.set_recycle_full(full, cx) }).is_err() {
                     break;
                 }
                 cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
