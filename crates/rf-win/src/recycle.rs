@@ -1,6 +1,8 @@
 //! Recycle Bin through the shell namespace (list / restore / empty / info).
 //! Blocking + COM: call off the UI thread.
 
+use std::collections::HashSet;
+
 use windows::Win32::Foundation::{HWND, PROPERTYKEY, S_OK};
 use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
 use windows::Win32::System::Com::CoTaskMemFree;
@@ -8,13 +10,13 @@ use windows::Win32::UI::Shell::Common::{ITEMIDLIST, STRRET};
 use windows::Win32::System::SystemServices::{SFGAO_FOLDER, SFGAO_STREAM};
 use windows::Win32::System::Variant::{PSTF_UTC, VARIANT, VariantToFileTime, VariantToStringAlloc, VariantToUInt64};
 use windows::Win32::UI::Shell::{
-    CMF_NORMAL, CMINVOKECOMMANDINFO, FOLDERID_RecycleBinFolder, IContextMenu, IEnumIDList, IShellFolder2,
+    CMF_NORMAL, CMINVOKECOMMANDINFO, FOLDERID_RecycleBinFolder, IContextMenu, IEnumIDList, IShellFolder, IShellFolder2,
     KF_FLAG_DEFAULT, SHBindToObject, SHCONTF_FOLDERS, SHCONTF_INCLUDEHIDDEN, SHCONTF_NONFOLDERS,
     SHEmptyRecycleBinW, SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND, SHGDN_FORPARSING, SHGDN_NORMAL,
     FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHCreateShellItemArray, SHGetKnownFolderIDList, SHQUERYRBINFO, SHQueryRecycleBinW, StrRetToBufW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{CreatePopupMenu, DestroyMenu, SW_SHOWNORMAL};
-use windows::core::{GUID, PCSTR, PCWSTR, s};
+use windows::core::{GUID, Interface, PCSTR, PCWSTR, s};
 
 use crate::shell::ensure_com;
 
@@ -154,8 +156,9 @@ pub fn attribute_survey() -> anyhow::Result<(usize, usize, usize, usize, usize)>
     Ok(s)
 }
 
-/// The keys ([`rf_core::recycle_bin::key_of`]) of everything in the bin, and nothing else is read from the items (no sizes, dates or
-/// attributes): the deletion lists the bin before and after, and a full listing of a big bin on the shared shell thread is costly.
+/// The keys ([`rf_core::recycle_bin::key_of`]) of everything in the bin as the shell itself lists it, and nothing else is read from
+/// the items (no sizes, dates or attributes). What a deletion falls back to when no bin folder of this user can be read (issue
+/// 2113: a deletion reads those folders itself, as a listing of a big bin on the shared shell thread is costly).
 pub fn list_keys_only() -> anyhow::Result<Vec<String>> {
     let folder = bin_folder()?;
     let mut out = Vec::new();
@@ -305,27 +308,11 @@ pub fn in_bin(path: &std::path::Path) -> bool {
 /// Invokes the bin's verb `verb` on the items of the bin that are `items`.
 fn invoke_on(items: &[RecycleItem], verb: PCSTR) -> anyhow::Result<()> {
     let folder = bin_folder()?;
-    let wanted: Vec<String> = items.iter().map(|i| i.parsing_path.to_lowercase()).collect();
-    // Keep the matching pidls alive past enumeration.
-    let mut found: Vec<Pidl> = Vec::new();
+    let wanted: Vec<String> = items.iter().map(|i| rf_core::recycle_bin::key_of(&i.parsing_path)).collect();
+    // (the ID lists are kept alive past the lookup: the verb is invoked on them)
+    let found = find_by_keys(&folder, &wanted)?;
+    anyhow::ensure!(!found.is_empty(), crate::tr::tr("Öğeler Geri Dönüşüm Kutusu'nda bulunamadı"));
     unsafe {
-        let mut en: Option<IEnumIDList> = None;
-        let flags = (SHCONTF_FOLDERS.0 | SHCONTF_NONFOLDERS.0 | SHCONTF_INCLUDEHIDDEN.0) as u32;
-        let hr = folder.EnumObjects(HWND::default(), flags, &mut en);
-        if let (S_OK, Some(en)) = (hr, en) {
-            loop {
-                let mut item = [std::ptr::null_mut::<ITEMIDLIST>()];
-                let mut fetched = 0u32;
-                if en.Next(&mut item, Some(&mut fetched)) != S_OK || fetched == 0 {
-                    break;
-                }
-                let p = Pidl(item[0]);
-                if wanted.contains(&display_name(&folder, p.0, SHGDN_FORPARSING).to_lowercase()) {
-                    found.push(p);
-                }
-            }
-        }
-        anyhow::ensure!(!found.is_empty(), crate::tr::tr("Öğeler Geri Dönüşüm Kutusu'nda bulunamadı"));
         let raw: Vec<*const ITEMIDLIST> = found.iter().map(|p| p.0 as *const _).collect();
         let cm: IContextMenu = folder.GetUIObjectOf(HWND::default(), &raw, None)?;
         let menu = CreatePopupMenu()?;
@@ -346,26 +333,25 @@ fn invoke_on(items: &[RecycleItem], verb: PCSTR) -> anyhow::Result<()> {
 }
 
 /// The items of the bin whose key (`rf_core::recycle_bin::key_of` of the parsing path) is in `wanted`. Keeps the matching ID lists
-/// alive for the caller; nothing is changed.
+/// alive for the caller; nothing is changed. A key the bin does not have any more is left out, and a key given twice is found once.
+///
+/// Issue 2113: this used to enumerate the whole bin and keep the items whose key matched, which asks the file system for every item
+/// one after the other (with 130,000 items that held the shared shell thread for minutes, and the drag out of the bin, the deletion
+/// and the bin's own verbs all waited on it). A key is the item's path inside the bin's storage, and the bin folder parses such a
+/// path into the item's own ID list in about a millisecond, so each key is asked for by itself and nothing is listed.
 fn find_by_keys(folder: &IShellFolder2, wanted: &[String]) -> anyhow::Result<Vec<Pidl>> {
+    let bin: IShellFolder = folder.cast()?;
+    let mut asked: HashSet<&str> = HashSet::new();
     let mut found: Vec<Pidl> = Vec::new();
-    unsafe {
-        let mut en: Option<IEnumIDList> = None;
-        let flags = (SHCONTF_FOLDERS.0 | SHCONTF_NONFOLDERS.0 | SHCONTF_INCLUDEHIDDEN.0) as u32;
-        let hr = folder.EnumObjects(HWND::default(), flags, &mut en);
-        if let (S_OK, Some(en)) = (hr, en) {
-            loop {
-                let mut item = [std::ptr::null_mut::<ITEMIDLIST>()];
-                let mut fetched = 0u32;
-                if en.Next(&mut item, Some(&mut fetched)) != S_OK || fetched == 0 {
-                    break;
-                }
-                let p = Pidl(item[0]);
-                let key = rf_core::recycle_bin::key_of(&display_name(folder, p.0, SHGDN_FORPARSING));
-                if !key.is_empty() && wanted.contains(&key) {
-                    found.push(p);
-                }
-            }
+    for key in wanted {
+        if key.is_empty() || !asked.insert(key.as_str()) {
+            continue;
+        }
+        let w: Vec<u16> = key.encode_utf16().chain(Some(0)).collect();
+        let mut child: *mut ITEMIDLIST = std::ptr::null_mut();
+        let parsed = unsafe { bin.ParseDisplayName(HWND::default(), None, PCWSTR(w.as_ptr()), None, &mut child, std::ptr::null_mut()) }.is_ok();
+        if parsed && !child.is_null() {
+            found.push(Pidl(child));
         }
     }
     Ok(found)
@@ -405,15 +391,22 @@ fn finish_delete_items(aborted: bool, notify: impl FnOnce()) -> anyhow::Result<(
     Ok(())
 }
 
-/// [`rf_core::recycle_bin::BinBackend`] on the real bin. Both calls go through the shell thread ([`crate::sta::call`]).
+/// [`rf_core::recycle_bin::BinBackend`] on the real bin. The deletion goes through the shell thread ([`crate::sta::call`]).
 pub struct ShellBin;
 
 /// How long a listing or a deletion may keep the caller waiting.
 const SHELL_LIMIT: std::time::Duration = std::time::Duration::from_secs(600);
 
 impl rf_core::recycle_bin::BinBackend for ShellBin {
+    /// What a deletion checks its keys against before and after it runs. Read from the bin's own folders (issue 2113): the shell's
+    /// own listing of a bin of 130,000 items held the shared shell thread for minutes, and one deletion asked for it twice. With no
+    /// bin folder of this user that can be read, the shell's listing as before.
     fn list_keys(&self) -> anyhow::Result<Vec<String>> {
-        crate::sta::call(SHELL_LIMIT, list_keys_only).unwrap_or_else(|| Err(anyhow::Error::new(rf_core::recycle_bin::TimedOut)))
+        let dirs = bin_dirs_of_user();
+        if dirs.is_empty() {
+            return crate::sta::call(SHELL_LIMIT, list_keys_only).unwrap_or_else(|| Err(anyhow::Error::new(rf_core::recycle_bin::TimedOut)));
+        }
+        Ok(keys_of_dirs(&dirs))
     }
     fn delete_keys(&self, keys: &[String]) -> anyhow::Result<()> {
         let keys = keys.to_vec();
@@ -446,7 +439,8 @@ pub fn info() -> anyhow::Result<(u64, u64)> {
 // half an hour of one core, and the shared shell thread is the one the start menu's app list, the dock's icons and the context
 // menus wait on). The bin keeps the same facts in a small `$I...` record beside every item (`crate::fastrecycle` writes them
 // itself), and listing the folders took 168 ms. So what only asks "what is in the bin" reads those records and never touches
-// the shell thread; restore, delete and drag are still the shell's own verbs.
+// the shell thread; restore, delete and drag are still the shell's own verbs, but they no longer look their items up in a listing
+// of the whole bin either: a key is the item's path inside the bin's storage, and the bin folder finds an item from it at once.
 
 /// The longest a record is taken to be. The longest path Windows can write is 32,767 characters (65,534 bytes with the header).
 const RECORD_MAX: u64 = 128 * 1024;
@@ -576,6 +570,22 @@ pub fn has_records(dirs: &[std::path::PathBuf]) -> bool {
             .flatten()
             .any(|e| e.map(|e| e.file_name().to_string_lossy().starts_with("$I")).unwrap_or(false))
     })
+}
+
+/// The keys ([`rf_core::recycle_bin::key_of`] of the path) of everything the bin folders `dirs` hold: their `$R` entries, which is
+/// where an item's data is. The folders are only listed, nothing is opened: what a deletion checks its keys against before and
+/// after it runs, instead of the shell's own listing of the whole bin on the shared shell thread (issue 2113).
+fn keys_of_dirs(dirs: &[std::path::PathBuf]) -> Vec<String> {
+    let mut out = Vec::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else { continue };
+        for e in entries.flatten() {
+            if e.file_name().to_string_lossy().starts_with("$R") {
+                out.push(rf_core::recycle_bin::key_of(&e.path().to_string_lossy()));
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -878,5 +888,76 @@ mod tests {
         assert!(!has_records(&[empty.clone(), root.join("no-such-folder")]));
         assert!(has_records(&[empty, bin.clone()]));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The keys of a bin folder are its `$R` entries (the items, not their records), and a folder that is not there holds none.
+    #[test]
+    fn the_keys_of_a_bin_folder_are_its_items() {
+        let root = std::env::temp_dir().join(format!("rf-binkeys-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("$RAAAAAA.txt"), b"x").unwrap();
+        std::fs::write(bin.join("$IAAAAAA.txt"), b"info").unwrap();
+        std::fs::create_dir_all(bin.join("$RBBBBBB")).unwrap();
+
+        let mut keys = keys_of_dirs(&[bin.clone()]);
+        keys.sort();
+        let mut wanted = vec![
+            rf_core::recycle_bin::key_of(&bin.join("$RAAAAAA.txt").to_string_lossy()),
+            rf_core::recycle_bin::key_of(&bin.join("$RBBBBBB").to_string_lossy()),
+        ];
+        wanted.sort();
+        assert_eq!(keys, wanted);
+        assert!(keys_of_dirs(&[root.join("no-such-folder")]).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// An item of the bin is found from its key alone, with nothing listed (issue 2113): the key the page holds is enough to delete
+    /// it for good, and a key the bin does not have is not found. Changes the user's bin (one file of this test goes in and is
+    /// deleted), so it runs only when asked: `cargo test -p rf-win --lib found_by_its_key -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn an_item_is_found_by_its_key_without_listing_the_bin() {
+        let dir = std::env::temp_dir().join(format!("rf-binkey-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let name = format!("rf-binkey-{}.txt", std::process::id());
+        std::fs::write(dir.join(&name), b"find me").unwrap();
+        crate::fileops::delete(&[dir.join(&name)], false).unwrap();
+
+        // (the key as the page holds it: from the bin's folders, not from the shell's listing)
+        let mut key: Option<String> = None;
+        list_records(&bin_dirs_of_user(), 4096, &|| false, &mut |batch| {
+            for i in batch {
+                if i.name == name {
+                    key = Some(rf_core::recycle_bin::key_of(&i.parsing_path));
+                }
+            }
+        });
+        let key = key.expect("the file is in the bin");
+        let not_there = "c:\\$recycle.bin\\no-such-user\\$rnosuchitem.txt".to_string();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (k, g) = (key.clone(), not_there.clone());
+        crate::sta::run(move |_| {
+            let out = (|| -> anyhow::Result<std::time::Duration> {
+                let folder = bin_folder()?;
+                let t = std::time::Instant::now();
+                let found = find_by_keys(&folder, &[k.clone(), g.clone()])?;
+                let took = t.elapsed();
+                let names: Vec<String> = found.iter().map(|p| rf_core::recycle_bin::key_of(&display_name(&folder, p.0, SHGDN_FORPARSING))).collect();
+                anyhow::ensure!(names.contains(&k), "the item asked for was not found");
+                anyhow::ensure!(!names.contains(&g), "an item that is not in the bin was found");
+                delete_by_keys(&[k])?;
+                Ok(took)
+            })();
+            let _ = tx.send(out.map_err(|e| format!("{e:#}")));
+        });
+        let r = rx.recv_timeout(std::time::Duration::from_secs(180)).unwrap();
+        eprintln!("found by its key and deleted: {r:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+        r.unwrap();
+        assert!(!keys_of_dirs(&bin_dirs_of_user()).contains(&key), "it left the bin");
     }
 }
