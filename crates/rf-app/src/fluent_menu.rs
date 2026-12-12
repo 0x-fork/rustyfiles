@@ -734,6 +734,10 @@ fn open_level(
                 }
                 rf_win::window::set_dark_mode(h.hwnd.get(), dark);
                 crate::glass::keep_out_of_capture(h.hwnd.get());
+                // A submenu never takes the focus, and Windows draws an inactive window's Acrylic flat grey.
+                if !focus {
+                    rf_win::window::look_active(h.hwnd.get());
+                }
             }
         }
         cx.new(|cx| LevelView::new(view, level, liquid.then_some(dark), opaque, w, cx))
