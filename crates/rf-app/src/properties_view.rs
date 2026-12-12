@@ -591,7 +591,13 @@ impl PropsView {
                     }
                     if let Some(d) = &v.drive {
                         v.label_loaded = d.label.clone();
-                        v.label_input = Some(mk_input(&d.label, window, cx));
+                        // A placeholder, as an empty box is all but invisible on the card.
+                        let label = d.label.clone();
+                        v.label_input = Some(cx.new(|cx| {
+                            let mut i = InputState::new(window, cx).placeholder(t!("Etiket yok"));
+                            i.set_value(label, window, cx);
+                            i
+                        }));
                     }
                     if let Some(result) = l.web_shortcut {
                         if let Ok(shortcut) = &result {
@@ -1364,10 +1370,11 @@ impl PropsView {
                         .items_center()
                         .py(px(4.))
                         .text_sm()
-                        .child(div().w(px(150.)).flex_shrink_0().text_color(p.text_secondary).child(t!("Etiket")))
+                        // "Etiket" alone is a file's tag; a drive has a volume label.
+                        .child(div().w(px(130.)).flex_shrink_0().text_color(p.text_secondary).child(t!("Birim etiketi")))
                         .child(text_field(p, input))
                         .into_any_element(),
-                    None => row(p, t!("Etiket"), if d.label.is_empty() { "—".into() } else { d.label.clone() }),
+                    None => row(p, t!("Birim etiketi"), if d.label.is_empty() { "—".into() } else { d.label.clone() }),
                 },
             ],
         )];
