@@ -599,6 +599,9 @@ pub struct MenuPrefs {
     /// "Klasöre taşı": the selection into one of this folder's own folders, or into a new one (pull request 1103). Off by default,
     /// as a new row of the item menu is.
     pub move_to: bool,
+    /// The "Git" submenu of a folder's background menu (initialize a repository, clone one). On by default, as it always was;
+    /// issue 2114 asked for a way to hide it.
+    pub git_menu: bool,
     /// Shell extensions under "Show more options" (off = listed at the bottom of the menu).
     pub shell_submenu: bool,
     /// A program that puts the same command into Windows 11's new menu and into the classic one (NanaZip does) is listed once: with
@@ -650,6 +653,7 @@ impl Default for MenuPrefs {
             send_to: true,
             print: false,
             move_to: false,
+            git_menu: true,
             shell_submenu: true,
             prefer_classic_commands: false,
             program_commands: ProgramCommands::Both,

@@ -3145,4 +3145,5 @@ pub const EN: &[(&str, &str)] = &[
     ("Bu bağlantı bir web sayfası değil. Açılınca bir program başlayabilir ya da başka bir bilgisayardaki bir klasöre bağlanılabilir:", "This link is not a web page. Opening it can start a program or connect to a folder on another computer:"),
     ("Ctrl+tekerlek yalnızca kaydırsın", "Ctrl+wheel only scrolls"),
     ("Açıkken Ctrl basılıyken de tekerlek ve dokunmatik yüzey listeyi kaydırır; Ctrl+tıklamayla seçerken görünüm değişmez.", "On: with Ctrl held the wheel and the touchpad still scroll the list, so selecting with Ctrl+click does not change the view."),
+    ("Git alt menüsü (depo başlat, klonla)", "Git submenu (initialize, clone a repository)"),
 ];
