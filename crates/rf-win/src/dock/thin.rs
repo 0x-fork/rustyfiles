@@ -259,6 +259,9 @@ pub struct Inputs {
     /// A window the user can see stands on the band on the dock's monitor: a maximised one, or one docked to the band's edge under
     /// the dock ([`counts_as_maximized`]).
     pub maximized: bool,
+    /// A window the user can see is MAXIMISED on the dock's monitor (a window only docked to the band does not count): what the
+    /// backdrop's "hide when maximized" switch follows, so a snapped window does not hide the bar.
+    pub zoomed: bool,
     /// The pointer is in the [`Zone`] (or on the dock itself), or a mouse button is held near it.
     pub near: bool,
     /// A panel, a menu or a hover preview of the dock is open, or a press is on the dock.
@@ -532,7 +535,7 @@ mod tests {
     use super::super::layout::{self, Widths};
 
     fn on(maximized: bool, near: bool, open: bool) -> Inputs {
-        Inputs { enabled: true, maximized, near, open }
+        Inputs { enabled: true, maximized, near, open, ..Inputs::default() }
     }
 
     const W: Widths = Widths { left: 330.0, middle: 600.0, right: 280.0 };
@@ -543,8 +546,8 @@ mod tests {
     fn without_the_setting_or_a_maximised_window_the_dock_is_the_dock_of_today() {
         let mut f = Follower::new();
         for (now, i) in [
-            (0, Inputs { enabled: false, maximized: true, near: false, open: false }),
-            (10_000, Inputs { enabled: false, maximized: true, near: false, open: false }),
+            (0, Inputs { enabled: false, maximized: true, near: false, open: false, ..Inputs::default() }),
+            (10_000, Inputs { enabled: false, maximized: true, near: false, open: false, ..Inputs::default() }),
             (20_000, on(false, false, false)),
             (30_000, on(false, true, true)),
         ] {
@@ -690,7 +693,7 @@ mod tests {
             if let Some(next) = story.iter().find(|s| s.at == now) {
                 fact = next;
             }
-            m.inputs = Inputs { enabled: true, maximized: fact.maximized, near: fact.near, open: fact.open };
+            m.inputs = Inputs { enabled: true, maximized: fact.maximized, near: fact.near, open: fact.open, ..Inputs::default() };
             let l = m.look(now);
             if l.band.changed {
                 band_changes.push((now, l.band.thin));
@@ -718,7 +721,7 @@ mod tests {
     fn the_band_is_the_thin_one_while_the_setting_is_on_whatever_the_windows_do() {
         let mut m = Model::new();
         // setting off: the full band, a maximised window or not
-        m.inputs = Inputs { enabled: false, maximized: true, near: false, open: false };
+        m.inputs = Inputs { enabled: false, maximized: true, near: false, open: false, ..Inputs::default() };
         assert_eq!(m.look(0).band, Band { thin: false, changed: false });
         // switched on with no window at all: the thin band at once (it is in force before a window is ever maximised)
         m.inputs = on(false, false, false);

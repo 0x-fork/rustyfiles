@@ -1081,7 +1081,9 @@ pub(super) fn backdrop_inputs(cx: &App) -> Option<Vec<super::band_backdrop::MonI
             let fallback = rf_win::dock::thin::reserved_thickness(unit, super::thin::band_is_thin_on(d.id, cx));
             let band = rf_win::dock::band_backdrop::band_rect(area, mon.work, edge, fallback);
             let maximized = (!always || hide_maximized) && super::thin::is_maximized_on(d.id, cx);
-            let wanted = rf_win::dock::band_backdrop::wanted(host.prefs.reserve, host.prefs.autohide, d.fullscreen, d.tucked, maximized, always, hide_maximized);
+            // (the switch hides the bar for a MAXIMISED window, not for one merely snapped to the band)
+            let stands = if hide_maximized { super::thin::is_zoomed_on(d.id, cx) } else { maximized };
+            let wanted = rf_win::dock::band_backdrop::wanted(host.prefs.reserve, host.prefs.autohide, d.fullscreen, d.tucked, stands, always, hide_maximized);
             let rest_side = |kind: Kind| {
                 let g = d.geo?.glass(kind);
                 Some(layout::edge_axes(lowered_rect(layout::edge_axes(g, edge), d.side_drop), edge))
