@@ -521,6 +521,18 @@ struct Cols {
     commit: [bool; 4],
 }
 
+/// The widths the Details columns after Name are drawn at (see `FolderView::drawn_widths`).
+struct DrawnWidths {
+    /// as `FolderView::col_widths`
+    cols: [f32; 11],
+    /// the Type column's (Location in results from several folders)
+    kind: Pixels,
+    /// the property columns', in their order
+    props: Vec<f32>,
+    /// the column the pane's right edge cuts through (by its place in `cols`), drawn without its resize handle
+    cut: Option<usize>,
+}
+
 /// The Name column's index for the column drag (the other columns are 0..11, see `col_widths`).
 const NAME_COL: usize = 11;
 
@@ -619,6 +631,19 @@ pub(crate) fn col_moved(order: &[ColKey], from: ColKey, to: ColKey) -> Vec<ColKe
     v
 }
 
+/// `widths` (columns side by side from 0) with the one that `edge` cuts through narrowed to its part before the edge.
+fn cut_at(widths: &[f32], edge: f32) -> Vec<f32> {
+    let mut left = 0.;
+    widths
+        .iter()
+        .map(|&w| {
+            let before = edge - left;
+            left += w;
+            if before > 0. && before < w { before } else { w }
+        })
+        .collect()
+}
+
 /// Cells (or header cells) in the order of `order`; a column without a cell here (switched off, or not shown here) is skipped.
 fn in_col_order(order: &[ColKey], mut cells: Vec<(ColKey, AnyElement)>) -> Vec<AnyElement> {
     let mut out = Vec::with_capacity(cells.len());
@@ -692,6 +717,18 @@ mod col_order_tests {
         assert_eq!(col_moved(&o, ColKey::Size, ColKey::Modified), vec![ColKey::Size, ColKey::Modified, ColKey::Created, ColKey::Kind]);
         assert_eq!(col_moved(&o, ColKey::Modified, ColKey::Size), vec![ColKey::Created, ColKey::Kind, ColKey::Size, ColKey::Modified]);
         assert_eq!(col_moved(&o, ColKey::Kind, ColKey::Kind), o.to_vec(), "on itself: nothing");
+    }
+
+    #[test]
+    fn a_column_the_edge_cuts_through_is_drawn_as_wide_as_what_shows_of_it() {
+        // Date modified 150, Type 120, Size 100; the pane shows 200 px of them: Type is cut 50 px in, Size not reached
+        assert_eq!(super::cut_at(&[150., 120., 100.], 200.), vec![150., 50., 100.]);
+        // scrolled 60 px to the right: the edge is 260 px in
+        assert_eq!(super::cut_at(&[150., 120., 100.], 260.), vec![150., 110., 100.]);
+        // on a column's end, or past them all: nothing is cut
+        assert_eq!(super::cut_at(&[150., 120., 100.], 270.), vec![150., 120., 100.]);
+        assert_eq!(super::cut_at(&[150., 120., 100.], 500.), vec![150., 120., 100.]);
+        assert_eq!(super::cut_at(&[], 100.), Vec::<f32>::new());
     }
 }
 /// The Details list's sideways scrollbar thumb in the hand.
@@ -7373,6 +7410,53 @@ impl FolderView {
         (used, (avail - self.name_now(cx)).max(0.).min(used))
     }
 
+    /// The widths the columns after Name are drawn at, with a column the pane's right edge cuts through only as wide as what shows
+    /// of it, so its text fits there and ends with "…".
+    fn drawn_widths(&self, cx: &App) -> DrawnWidths {
+        let props = self.props_visible(cx).iter().map(|(_, c)| f32::from(c.width)).collect();
+        let mut drawn = DrawnWidths { cols: self.col_widths(cx), kind: self.type_col_w(cx), props, cut: None };
+        let (used, shown) = self.sideways_room(cx);
+        if used <= shown {
+            return drawn;
+        }
+        let vis = self.visible_cols(cx);
+        // the columns as they stand from the left, by their place in `cols` (the Type column's width is `kind`), then the property ones
+        let order: Vec<usize> = col_order(&self.col_prefs(cx).order)
+            .into_iter()
+            .filter_map(|k| {
+                let (on, i) = match k {
+                    ColKey::Tags => (vis.tags, 4),
+                    ColKey::Git => (vis.git, 5),
+                    ColKey::Sync => (vis.sync, 6),
+                    ColKey::GitMessage => (vis.commit[0], 7),
+                    ColKey::GitAuthor => (vis.commit[1], 8),
+                    ColKey::GitDate => (vis.commit[2], 9),
+                    ColKey::GitHash => (vis.commit[3], 10),
+                    ColKey::Modified => (vis.modified, 0),
+                    ColKey::Created => (vis.created, 1),
+                    ColKey::Kind => (vis.kind, 2),
+                    ColKey::Size => (vis.size, 3),
+                };
+                on.then_some(i)
+            })
+            .collect();
+        let mut widths: Vec<f32> = order.iter().map(|&i| if i == 2 { f32::from(drawn.kind) } else { drawn.cols[i] }).collect();
+        widths.extend_from_slice(&drawn.props);
+        let cut = cut_at(&widths, self.h_off + shown);
+        for (n, &i) in order.iter().enumerate() {
+            if cut[n] < widths[n] {
+                drawn.cut = Some(i);
+            }
+            if i == 2 {
+                drawn.kind = px(cut[n]);
+            } else {
+                drawn.cols[i] = cut[n];
+            }
+        }
+        drawn.props = cut[order.len()..].to_vec();
+        drawn
+    }
+
     /// How far the columns after Name can be scrolled sideways (0: they all fit).
     fn sideways_most(&self, cx: &App) -> f32 {
         let (used, shown) = self.sideways_room(cx);
@@ -7509,7 +7593,8 @@ impl FolderView {
     }
 
     fn render_header(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let w = self.col_widths(cx);
+        let drawn = self.drawn_widths(cx);
+        let (w, cut) = (drawn.cols, drawn.cut);
         let search = self.is_search();
         // The drag handle on a column's RIGHT edge sizes that column and moves the ones after it, as in Explorer (issue 135: "Dragging
         // will adjust the width of the left column, while moving the ones to the right together. Double-clicking will auto adjust the
@@ -7519,6 +7604,7 @@ impl FolderView {
         let handle = |ix: usize, cx: &mut Context<Self>| {
             div()
                 .id(("col-resize", ix))
+                .when(cut == Some(ix), |d| d.invisible())
                 .absolute()
                 .right_0()
                 .top_0()
@@ -7658,7 +7744,7 @@ impl FolderView {
                 }
                 if vis.kind {
                     // (in results from several folders this column is the folder, and it sorts by it)
-                    let c = col("h-type", if search { t!("Konum") } else { t!("Tür") }, if search { SortKey::Path } else { SortKey::Type }, Some(self.type_col_w(cx)), false, cx).relative();
+                    let c = col("h-type", if search { t!("Konum") } else { t!("Tür") }, if search { SortKey::Path } else { SortKey::Type }, Some(drawn.kind), false, cx).relative();
                     cells.push((ColKey::Kind, if search { c } else { c.child(handle(2, cx)) }));
                 }
                 if vis.size {
@@ -7831,8 +7917,8 @@ impl FolderView {
         let show_created = vis.created;
         let show_type = vis.kind;
         let show_size = vis.size;
-        let type_w = self.type_col_w(cx);
-        let cw = self.col_widths(cx);
+        let drawn = self.drawn_widths(cx);
+        let (type_w, cw) = (drawn.kind, drawn.cols);
         let name_w = self.name_fixed(cx);
         let h_off = self.h_off;
         let grouped = self.grouped();

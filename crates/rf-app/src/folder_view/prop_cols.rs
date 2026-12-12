@@ -277,7 +277,7 @@ impl FolderView {
     }
 
     /// The chosen columns that fit the pane (the name keeps 180 px), with their place in the list.
-    fn props_visible(&self, cx: &App) -> Vec<(usize, ChosenColumn)> {
+    pub(super) fn props_visible(&self, cx: &App) -> Vec<(usize, ChosenColumn)> {
         let chosen = self.props_chosen(cx);
         if chosen.is_empty() {
             return Vec::new();
@@ -298,9 +298,10 @@ impl FolderView {
     /// sizes the column and moves the ones after it (as the other columns' do, issue 135), a click to sort.
     pub(super) fn props_header_cells(&self, p: &Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let vis = self.props_visible(cx);
+        let drawn = self.drawn_widths(cx).props;
         let accent = p.accent;
         let mut out = Vec::with_capacity(vis.len());
-        for (ix, col) in vis {
+        for (n, (ix, col)) in vis.into_iter().enumerate() {
             let name: Arc<str> = Arc::from(col.name.as_str());
             let right = kind_of(&col.name) == PropKind::Number;
             let sorted = self.props.sort.as_ref().filter(|s| *s.name == *name).map(|s| s.dir);
@@ -314,7 +315,7 @@ impl FolderView {
                     .px_2()
                     .gap_1()
                     .items_center()
-                    .w(px(f32::from(col.width)))
+                    .w(px(drawn.get(n).copied().unwrap_or(f32::from(col.width))))
                     .flex_shrink_0()
                     .rounded(theme::RADIUS_SM)
                     .cursor_pointer()
@@ -341,6 +342,7 @@ impl FolderView {
                     .child(
                         div()
                             .id(("prop-resize", ix))
+                            .when(drawn.get(n).is_some_and(|&d| d < f32::from(col.width)), |d| d.invisible())
                             .absolute()
                             .right_0()
                             .top_0()
@@ -433,7 +435,10 @@ impl FolderView {
         if vis.is_empty() {
             return None;
         }
-        Some(PropRowCtx { cols: vis.into_iter().map(|(_, c)| (Arc::from(c.name.as_str()), c.width)).collect() })
+        let drawn = self.drawn_widths(cx).props;
+        Some(PropRowCtx {
+            cols: vis.into_iter().enumerate().map(|(n, (_, c))| (Arc::from(c.name.as_str()), drawn.get(n).copied().unwrap_or(f32::from(c.width)))).collect(),
+        })
     }
 
     /// The cells of one row: the text of each value that has arrived, nothing for the others.
@@ -450,7 +455,7 @@ impl FolderView {
                 };
                 let right = kind_of(name) == PropKind::Number;
                 div()
-                    .w(px(f32::from(*width)))
+                    .w(px(*width))
                     .flex_shrink_0()
                     .px_2()
                     .flex()
@@ -1039,7 +1044,7 @@ impl FolderView {
 
 /// What the rows need to draw the property cells: the shown columns (name, width).
 pub(super) struct PropRowCtx {
-    cols: Vec<(Arc<str>, u16)>,
+    cols: Vec<(Arc<str>, f32)>,
 }
 
 // ------------------------------------------------------------------ the background job
