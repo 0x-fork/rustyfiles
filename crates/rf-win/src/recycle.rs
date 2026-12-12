@@ -492,10 +492,10 @@ pub fn parse_info_record(bytes: &[u8]) -> Option<InfoRecord> {
     (!original.is_empty()).then_some(InfoRecord { size, deleted, original })
 }
 
-fn read_record(path: &Path) -> std::io::Result<Option<InfoRecord>> {
+fn read_record(input: impl std::io::Read) -> std::io::Result<Option<InfoRecord>> {
     use std::io::Read;
     let mut bytes = Vec::with_capacity(544);
-    std::fs::File::open(path)?.take(RECORD_MAX + 1).read_to_end(&mut bytes)?;
+    input.take(RECORD_MAX + 1).read_to_end(&mut bytes)?;
     Ok(if bytes.len() as u64 > RECORD_MAX { None } else { parse_info_record(&bytes) })
 }
 
@@ -587,7 +587,7 @@ fn visit_records(dirs: &[PathBuf], cancel: &dyn Fn() -> bool, mut visit: impl Fn
             if !record.starts_with("$I") {
                 continue;
             }
-            match read_record(&e.path()).and_then(|rec| match rec {
+            match std::fs::File::open(e.path()).and_then(read_record).and_then(|rec| match rec {
                 Some(rec) => item_of_record(dir, &record, &rec),
                 None => Ok(None),
             }) {
@@ -647,15 +647,55 @@ pub fn is_full() -> Option<bool> {
 }
 
 fn latest_in(dirs: &[PathBuf]) -> anyhow::Result<Option<RecycleItem>> {
-    let mut latest: Option<RecycleItem> = None;
-    let result = visit_records(dirs, &|| false, |item| {
-        if latest.as_ref().is_none_or(|old| item.deleted_ms >= old.deleted_ms) {
-            latest = Some(item);
+    use std::io::{ErrorKind, Read};
+    let folders = dirs.iter().map(std::fs::read_dir).collect::<std::io::Result<Vec<_>>>()?;
+    let entries = std::sync::Mutex::new(folders.into_iter().flatten().enumerate());
+
+    // Issue 2113: both record formats store the deletion FILETIME in bytes 16..24.
+    // Only a possible winner needs its path decoded and its $R entry checked.
+    let scan = || -> std::io::Result<Option<((u64, usize), RecycleItem)>> {
+        let mut best = None;
+        loop {
+            let Some((index, entry)) = entries.lock().unwrap().next() else { break };
+            let entry = entry?;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if !name.starts_with("$I") {
+                continue;
+            }
+            let path = entry.path();
+            let mut file = std::fs::File::open(&path)?;
+            let mut header = [0u8; 24];
+            if let Err(e) = file.read_exact(&mut header) {
+                if e.kind() == ErrorKind::UnexpectedEof {
+                    continue;
+                }
+                return Err(e);
+            }
+            // The last entry wins a tie, independent of which reader finished first.
+            let rank = (u64::from_le_bytes(header[16..24].try_into().unwrap()), index);
+            if best.as_ref().is_some_and(|(old, _)| *old >= rank) {
+                continue;
+            }
+            if let Some(record) = read_record(header.as_slice().chain(file))?
+                && let Some(item) = item_of_record(path.parent().unwrap(), &name, &record)?
+            {
+                best = Some((rank, item));
+            }
         }
-        true
-    });
-    anyhow::ensure!(result.errors == 0, "incomplete recycle bin listing");
-    Ok(latest)
+        Ok(best)
+    };
+
+    // Reading headers with one helper took 10 s for 145k records, down from 26 s for full records (issue 2113).
+    std::thread::scope(|scope| {
+        let helper = std::thread::Builder::new().spawn_scoped(scope, &scan).ok();
+        let local = scan()?;
+        let other = match helper {
+            Some(handle) => handle.join().map_err(|_| anyhow::anyhow!("recycle bin reader failed"))??,
+            None => None,
+        };
+        Ok(local.into_iter().chain(other).max_by_key(|(rank, _)| *rank).map(|(_, item)| item))
+    })
 }
 
 /// Both "restore last" menus need just one item (issue 2113). Never restore an older item on an incomplete scan.
@@ -943,6 +983,38 @@ mod tests {
         use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT};
         assert!(!directory_attribute(FILE_ATTRIBUTE_REPARSE_POINT.0));
         assert!(directory_attribute(FILE_ATTRIBUTE_REPARSE_POINT.0 | FILE_ATTRIBUTE_DIRECTORY.0));
+    }
+
+    #[test]
+    fn record_latest_uses_the_full_filetime_and_breaks_ties_in_listing_order() {
+        let root = std::env::temp_dir().join(format!("rf-latest-time-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let dirs = [root.join("first"), root.join("last")];
+        for dir in &dirs {
+            std::fs::create_dir(dir).unwrap();
+            std::fs::write(dir.join("$Rtest"), b"data").unwrap();
+        }
+        let time = 133_000_000_000_000_000;
+        let write = |i: usize, deleted| {
+            let bytes = crate::fastrecycle::info_bytes(4, deleted, &format!(r"C:\item{i}"));
+            std::fs::write(dirs[i].join("$Itest"), bytes).unwrap();
+        };
+        // The older item was written last. Both times round to the same millisecond.
+        write(0, time + 1);
+        write(1, time);
+        assert_eq!(latest_in(&dirs).unwrap().unwrap().name, "item0");
+        write(1, time + 1);
+        assert_eq!(latest_in(&dirs).unwrap().unwrap().name, "item1");
+        // A newer header with a truncated path must not displace a valid pair.
+        let bytes = crate::fastrecycle::info_bytes(4, time + 2, r"C:\broken");
+        std::fs::write(dirs[1].join("$Itest"), &bytes[..24]).unwrap();
+        assert_eq!(latest_in(&dirs).unwrap().unwrap().name, "item0");
+        for dir in &dirs {
+            std::fs::remove_file(dir.join("$Itest")).unwrap();
+            std::fs::remove_file(dir.join("$Rtest")).unwrap();
+            std::fs::remove_dir(dir).unwrap();
+        }
+        std::fs::remove_dir(root).unwrap();
     }
 
     #[test]
