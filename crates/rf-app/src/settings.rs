@@ -1449,8 +1449,8 @@ pub struct Settings {
     pub dock_maximized_backdrop: DockMaximizedBackdrop,
     /// Keep the chosen backdrop bar active even without a maximised window (still hidden in full screen and while tucked; issue 984).
     pub dock_backdrop_always: bool,
-    /// The bar is up the whole time and steps back while a window is maximised: the band over the desktop stays translucent, and a
-    /// maximised window gets the screen to itself (the taskbar behaviour of TranslucentTB's dynamic modes, on the dock's band).
+    /// Over the desktop only the islands show (translucent); while a window is maximised the full-width bar is there and the islands
+    /// turn opaque (the taskbar behaviour of TranslucentTB's dynamic modes, on the dock's band).
     pub dock_backdrop_hide_maximized: bool,
     /// Place the dock on the bottom or right edge.
     pub dock_position: DockPosition,

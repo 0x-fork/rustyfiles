@@ -236,8 +236,8 @@ pub(crate) fn entries() -> Vec<Entry> {
             General,
             dock,
             L::Layers,
-            t!("Büyütülmüş pencerede çubuk geri çekilsin"),
-            Some(t!("Çubuk normalde hep görünür ve arkasındaki masaüstünü saydamlaştırır; büyütülmüş bir pencere varken geri çekilir. Bir arka plan stili seçili ve \"Pencereler dock'un altına girmesin\" açık olmalı.")),
+            t!("Büyütülmüş pencerede çubuk opak olsun"),
+            Some(t!("Masaüstünde yalnızca adalar görünür (saydam); büyütülmüş bir pencere varken tam genişlikte çubuk ve adalar opak olur. Bir arka plan stili seçili ve \"Pencereler dock'un altına girmesin\" açık olmalı.")),
             Control::Switch(|s| s.dock_backdrop_hide_maximized, |s, v| s.dock_backdrop_hide_maximized = v),
         ),
         e(
