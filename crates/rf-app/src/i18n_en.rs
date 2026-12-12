@@ -619,6 +619,12 @@ pub const EN: &[(&str, &str)] = &[
         "When you close the window it stays ready in the notification area, so folders open several times faster. You can turn it off here.",
     ),
     ("Arka planı kapat", "Turn off"),
+    ("Canlı duvar kâğıdı desteği açıldı", "Live wallpaper support is on"),
+    (
+        "{app} çalışıyor: rustyfiles masaüstü artık onun duvar kâğıdını simgelerin arkasında gösteriyor. İstersen Ayarlar › Dock ve kabuk › Masaüstü'nden kapatabilirsin.",
+        "{app} is running: the rustyfiles desktop now shows its wallpaper behind the icons. You can turn this off in Settings › Dock and shell › Desktop.",
+    ),
+    ("Desteği kapat", "Turn it off"),
     ("Yılbaşı gibi dönemlerin süsleri", "Decorations for seasons like the New Year"),
     ("Uygulamalar solda", "Apps on the left"),
     ("Alttaki Dock'ta uygulamalar ekranın ortası yerine Başlat ve aramanın hemen yanında durur, Windows 10'daki gibi. Dock sağ kenardayken etkisi yoktur.", "On a Dock at the bottom, the apps sit right next to Start and search instead of in the middle of the screen, as on Windows 10. No effect while the Dock is on the right edge."),
