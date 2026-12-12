@@ -3141,4 +3141,6 @@ pub const EN: &[(&str, &str)] = &[
     ("Sign-in cancelled. Refresh to try again.", "Sign-in cancelled. Refresh to try again."),
     ("SFTP connection", "SFTP connection"),
     ("invalid SFTP address", "invalid SFTP address"),
+    ("Bu bağlantı açılsın mı?", "Open this link?"),
+    ("Bu bağlantı bir web sayfası değil. Açılınca bir program başlayabilir ya da başka bir bilgisayardaki bir klasöre bağlanılabilir:", "This link is not a web page. Opening it can start a program or connect to a folder on another computer:"),
 ];
