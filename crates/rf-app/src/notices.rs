@@ -27,6 +27,9 @@ pub enum Notice {
     Background,
     /// Live wallpaper support was turned on by itself because Wallpaper Engine or Lively runs (`shell::cover`).
     LiveWallpaper,
+    /// The administrator helper set up for this user is older than this build and must be set up again (`admin_helper::OUTDATED`).
+    /// Asked at every start until it is done or the switch is turned off: an old helper answers any program of the user.
+    HelperUpdate,
 }
 
 /// The stamp of the season whose notice was answered (`Settings::seasonal_strip_seen`).
@@ -34,8 +37,11 @@ fn season_stamp() -> Option<String> {
     crate::seasonal::season_now().map(|s| format!("{}-{:02}-{:02}", s.first.0, s.first.1, s.first.2))
 }
 
-/// The notice that waits, if any.
-pub fn due(s: &Settings) -> Option<Notice> {
+/// The notice that waits, if any. `helper_outdated`: `admin_helper::OUTDATED`.
+pub fn due(s: &Settings, helper_outdated: bool) -> Option<Notice> {
+    if helper_outdated {
+        return Some(Notice::HelperUpdate);
+    }
     if s.live_wallpaper_notice_due {
         return Some(Notice::LiveWallpaper);
     }
@@ -52,6 +58,11 @@ impl Notice {
     /// Its icon, its text, and the label of the button that turns the thing off.
     fn texts(self) -> (L, &'static str, &'static str) {
         match self {
+            Notice::HelperUpdate => (
+                L::ShieldCheck,
+                t!("Yönetici yardımcısı için bir güvenlik güncellemesi var. Güncellemek için Windows bir kez izin soracak."),
+                t!("Yardımcıyı kapat"),
+            ),
             Notice::Seasonal => (L::Sparkles, t!("Yılbaşı süsleri açık: Dock'ta kar, arama kutularında buz. Ayarlar › Genel › Sezonsal'dan kapatabilirsin."), t!("Süsleri kapat")),
             Notice::Background => (
                 L::Zap,
@@ -72,6 +83,7 @@ impl Notice {
             Notice::Seasonal => Sub::GeneralSeasonal,
             Notice::Background => Sub::GeneralStartup,
             Notice::LiveWallpaper => Sub::Desktop,
+            Notice::HelperUpdate => Sub::Admin,
         })
     }
 
@@ -102,27 +114,46 @@ impl Notice {
                     s.desktop_live_wallpaper = false;
                 }
             }
+            // (not a setting: the helper's state is the task's; see `act`)
+            Notice::HelperUpdate => {}
         }
+    }
+}
+
+/// What a button of the helper's notice does: "Güncelle" sets the helper up again, its off button removes it (both through Windows'
+/// prompt); it is not asked again in this run either way (a declined prompt asks at the next start).
+fn act_on_helper(update: bool, cx: &mut App) {
+    crate::admin_helper::OUTDATED.store(false, std::sync::atomic::Ordering::Relaxed);
+    if !crate::admin_helper::busy() {
+        crate::admin_helper::toggle(update, cx);
     }
 }
 
 /// The notice's strip at the window's foot, when one waits.
 pub fn strip(p: &Palette, cx: &mut App) -> Option<AnyElement> {
     let p = *p;
-    let notice = due(cx.global::<Settings>())?;
+    let notice = due(cx.global::<Settings>(), crate::admin_helper::OUTDATED.load(std::sync::atomic::Ordering::Relaxed))?;
     let (icon, text, off_label) = notice.texts();
-    let button = move |id: &'static str, label: &'static str, accent: bool| {
-        div()
-            .id(id)
-            .px_2()
-            .py_0p5()
-            .flex_shrink_0()
-            .rounded(theme::RADIUS_SM)
-            .cursor_pointer()
-            .when(accent, |d| d.text_color(p.accent))
-            .hover(|st| st.bg(p.hover))
-            .child(label)
-    };
+    if notice == Notice::HelperUpdate {
+        return Some(
+            h_flex()
+                .flex_shrink_0()
+                .px_3()
+                .py_1()
+                .gap_2()
+                .items_center()
+                .border_t_1()
+                .border_color(p.divider)
+                .text_xs()
+                .text_color(p.text_secondary)
+                .child(Icon::new(icon).size(px(12.)).text_color(p.accent))
+                .child(div().flex_1().min_w_0().child(text))
+                .child(notice_button("helper-update", t!("Güncelle"), true, p).on_click(|_, _, cx| act_on_helper(true, cx)))
+                .child(notice_button("helper-off", off_label, false, p).on_click(|_, _, cx| act_on_helper(false, cx)))
+                .into_any_element(),
+        );
+    }
+    let button = move |id: &'static str, label: &'static str, accent: bool| notice_button(id, label, accent, p);
     Some(
         h_flex()
             .flex_shrink_0()
@@ -146,6 +177,20 @@ pub fn strip(p: &Palette, cx: &mut App) -> Option<AnyElement> {
     )
 }
 
+/// A text button of a notice strip.
+fn notice_button(id: &'static str, label: &'static str, accent: bool, p: Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .px_2()
+        .py_0p5()
+        .flex_shrink_0()
+        .rounded(theme::RADIUS_SM)
+        .cursor_pointer()
+        .when(accent, |d| d.text_color(p.accent))
+        .hover(|st| st.bg(p.hover))
+        .child(label)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Notice, due};
@@ -155,15 +200,15 @@ mod tests {
     fn a_notice_waits_until_it_is_answered_and_the_live_wallpaper_one_comes_first() {
         let mut s = Settings::default();
         s.seasonal_decor = false;
-        assert_eq!(due(&s), None);
+        assert_eq!(due(&s, false), None);
         s.background_notice_due = true;
         s.live_wallpaper_notice_due = true;
-        assert_eq!(due(&s), Some(Notice::LiveWallpaper));
+        assert_eq!(due(&s, false), Some(Notice::LiveWallpaper));
         Notice::LiveWallpaper.answer(true, &mut s);
         assert!(!s.desktop_live_wallpaper, "its off button turns the support off");
-        assert_eq!(due(&s), Some(Notice::Background));
+        assert_eq!(due(&s, false), Some(Notice::Background));
         Notice::Background.answer(false, &mut s);
-        assert_eq!(due(&s), None);
+        assert_eq!(due(&s, false), None);
         assert!(s.run_in_background, "Tamam keeps what was turned on");
     }
 
@@ -174,5 +219,13 @@ mod tests {
         Notice::Background.answer(true, &mut s);
         assert!(!s.run_in_background);
         assert!(s.tips_done.iter().any(|t| t == "background"));
+    }
+
+    #[test]
+    fn an_outdated_helper_comes_before_every_other_notice() {
+        let mut s = Settings::default();
+        s.live_wallpaper_notice_due = true;
+        assert_eq!(due(&s, true), Some(Notice::HelperUpdate));
+        assert_eq!(due(&s, false), Some(Notice::LiveWallpaper));
     }
 }

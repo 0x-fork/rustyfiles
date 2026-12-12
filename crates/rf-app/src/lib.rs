@@ -1337,6 +1337,8 @@ pub fn main() {
             organizer::init(cx);
             // Ferry (off until the user turns it on): only the main process listens
             ferry::init(cx);
+            // an administrator helper older than this build is updated through a notice (admin_helper::OUTDATED)
+            cx.background_spawn(async { crate::admin_helper::check_version() }).detach();
         }
         // GPUI would quit by itself when the last window closes (QuitMode::Default on Windows):
         // that cut running copies in half and makes background mode impossible. We decide.

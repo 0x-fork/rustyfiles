@@ -613,6 +613,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Süsleri kapat", "Turn off"),
     ("Arka planı kapat", "Turn off"),
     ("Desteği kapat", "Turn it off"),
+    ("Yönetici yardımcısı için bir güvenlik güncellemesi var. Güncellemek için Windows bir kez izin soracak.", "There is a security update for the administrator helper. Windows asks once to update it."),
+    ("Yardımcıyı kapat", "Turn the helper off"),
     ("Yılbaşı süsleri açık: Dock'ta kar, arama kutularında buz. Ayarlar › Genel › Sezonsal'dan kapatabilirsin.", "New Year's decorations are on: snow on the Dock, ice on the search fields. You can turn them off in Settings › General › Seasonal."),
     (
         "rustyfiles artık pencere kapanınca arka planda hazır bekliyor, böylece klasörler birkaç kat hızlı açılıyor. Bildirim alanında simgesi durur.",
