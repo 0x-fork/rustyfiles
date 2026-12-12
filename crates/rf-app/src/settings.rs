@@ -228,9 +228,10 @@ impl DockMaximizedBackdrop {
         self != DockMaximizedBackdrop::Off
     }
 
-    /// Whether this choice depends on watching for maximised windows (`ZoomWatch` in `dock::thin`; unnecessary while `always` keeps the bar shown).
-    pub fn needs_maximized_watch(self, always: bool) -> bool {
-        self.is_on() && !always
+    /// Whether this choice depends on watching for maximised windows (`ZoomWatch` in `dock::thin`; unnecessary while `always` keeps the
+    /// bar shown, unless `hide_maximized` needs the state to step the bar back).
+    pub fn needs_maximized_watch(self, always: bool, hide_maximized: bool) -> bool {
+        self.is_on() && (!always || hide_maximized)
     }
 
     /// Whether this choice may be selected in Settings while `always` ("Always one bar") is on (`Off` is disabled while always-on).
@@ -1448,6 +1449,9 @@ pub struct Settings {
     pub dock_maximized_backdrop: DockMaximizedBackdrop,
     /// Keep the chosen backdrop bar active even without a maximised window (still hidden in full screen and while tucked; issue 984).
     pub dock_backdrop_always: bool,
+    /// The bar is up the whole time and steps back while a window is maximised: the band over the desktop stays translucent, and a
+    /// maximised window gets the screen to itself (the taskbar behaviour of TranslucentTB's dynamic modes, on the dock's band).
+    pub dock_backdrop_hide_maximized: bool,
     /// Place the dock on the bottom or right edge.
     pub dock_position: DockPosition,
     /// The city the dock's weather is for. Empty: no weather and no network request.
@@ -2005,6 +2009,7 @@ impl Default for Settings {
             dock_reserve: true,
             dock_maximized_backdrop: DockMaximizedBackdrop::Off,
             dock_backdrop_always: false,
+            dock_backdrop_hide_maximized: false,
             dock_position: DockPosition::Bottom,
             dock_weather_city: String::new(),
             dock_weather_location: false,
@@ -3555,16 +3560,18 @@ dock_own_notifications = 3
         assert_eq!(Settings::default().dock_maximized_backdrop, super::DockMaximizedBackdrop::Off);
         assert!(!Settings::default().dock_backdrop_always);
         assert!(!super::DockMaximizedBackdrop::Off.is_on());
-        assert!(!super::DockMaximizedBackdrop::Off.needs_maximized_watch(false));
-        assert!(!super::DockMaximizedBackdrop::Off.needs_maximized_watch(true));
+        assert!(!super::DockMaximizedBackdrop::Off.needs_maximized_watch(false, false));
+        assert!(!super::DockMaximizedBackdrop::Off.needs_maximized_watch(true, false));
+        assert!(!super::DockMaximizedBackdrop::Off.needs_maximized_watch(true, true));
         for mode in [
             super::DockMaximizedBackdrop::MergeBar,
             super::DockMaximizedBackdrop::Blur,
             super::DockMaximizedBackdrop::Solid,
         ] {
             assert!(mode.is_on());
-            assert!(mode.needs_maximized_watch(false));
-            assert!(!mode.needs_maximized_watch(true));
+            assert!(mode.needs_maximized_watch(false, false));
+            assert!(!mode.needs_maximized_watch(true, false));
+            assert!(mode.needs_maximized_watch(true, true), "stepping the bar back needs the maximised state even with the bar always on");
             for always in [false, true] {
                 let m = Settings { dock_maximized_backdrop: mode, dock_backdrop_always: always, ..Default::default() };
                 let back_m = Settings::parse_lenient(&toml::to_string_pretty(&m).unwrap()).unwrap();

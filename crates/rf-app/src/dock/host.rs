@@ -87,6 +87,8 @@ pub struct Prefs {
     pub maximized_backdrop: crate::settings::DockMaximizedBackdrop,
     /// Keep the chosen backdrop strip active even without a maximised window (issue 984).
     pub backdrop_always: bool,
+    /// Step the strip back while a window is maximised, and keep it up the rest of the time.
+    pub hide_maximized: bool,
     pub position: DockEdge,
     /// The weather city, trimmed. Empty: no weather from a city.
     pub city: String,
@@ -128,6 +130,7 @@ impl Prefs {
             reserve: s.dock_reserve,
             maximized_backdrop: s.dock_maximized_backdrop,
             backdrop_always: s.dock_backdrop_always,
+            hide_maximized: s.dock_backdrop_hide_maximized,
             position: s.dock_position.edge(),
             city: s.dock_weather_city.trim().to_string(),
             location: s.dock_weather_location,
@@ -1056,7 +1059,8 @@ pub(super) fn backdrop_inputs(cx: &App) -> Option<Vec<super::band_backdrop::MonI
         crate::settings::DockMaximizedBackdrop::Solid => rf_win::dock::band_backdrop::Style::Solid,
     };
     let always = host.prefs.backdrop_always;
-    let read_pending = !always && super::thin::is_read_pending(cx);
+    let hide_maximized = host.prefs.hide_maximized;
+    let read_pending = (!always || hide_maximized) && super::thin::is_read_pending(cx);
     let dark = cx.try_global::<Env>().is_none_or(|e| e.dark);
     let edge = host.prefs.position;
     let glass_avail = crate::settings::glass_available();
@@ -1076,8 +1080,8 @@ pub(super) fn backdrop_inputs(cx: &App) -> Option<Vec<super::band_backdrop::MonI
             let unit = rf_win::dock::size::unit(scale, size);
             let fallback = rf_win::dock::thin::reserved_thickness(unit, super::thin::band_is_thin_on(d.id, cx));
             let band = rf_win::dock::band_backdrop::band_rect(area, mon.work, edge, fallback);
-            let maximized = !always && super::thin::is_maximized_on(d.id, cx);
-            let wanted = rf_win::dock::band_backdrop::wanted(host.prefs.reserve, host.prefs.autohide, d.fullscreen, d.tucked, maximized, always);
+            let maximized = (!always || hide_maximized) && super::thin::is_maximized_on(d.id, cx);
+            let wanted = rf_win::dock::band_backdrop::wanted(host.prefs.reserve, host.prefs.autohide, d.fullscreen, d.tucked, maximized, always, hide_maximized);
             let rest_side = |kind: Kind| {
                 let g = d.geo?.glass(kind);
                 Some(layout::edge_axes(lowered_rect(layout::edge_axes(g, edge), d.side_drop), edge))
@@ -2867,7 +2871,7 @@ mod tests {
     }
 
     fn prefs(reserve: bool, city: &str) -> Prefs {
-        Prefs { reserve, maximized_backdrop: Default::default(), backdrop_always: false, position: rf_win::dock::layout::DockEdge::Bottom, city: city.into(), location: false, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, pins_left: false, apps_left: false, side_tall: false, side_same: true, side_size: 100, status: Default::default(), search: Default::default(), start_main_only: false, autohide: false, opaque: false, radius: 24 }
+        Prefs { reserve, maximized_backdrop: Default::default(), backdrop_always: false, hide_maximized: false, position: rf_win::dock::layout::DockEdge::Bottom, city: city.into(), location: false, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, pins_left: false, apps_left: false, side_tall: false, side_same: true, side_size: 100, status: Default::default(), search: Default::default(), start_main_only: false, autohide: false, opaque: false, radius: 24 }
     }
 
     #[test]

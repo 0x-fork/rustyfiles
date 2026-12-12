@@ -1748,6 +1748,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Büyütülmüş pencereler dock'un üstünde durur. Kapalıyken dock yalnızca pencerelerin üstünde yüzer.", "Maximised windows stop above the dock. When off, the dock only floats on top of windows."),
     ("Büyütülmüş pencerede dock arka planı", "Dock backdrop when maximized"),
     ("Pencereler dock'un altına girmediğinde büyütülmüş bir pencere varken dock adalarının arkasına tam genişlikte bir şerit koyar.", "Places a full-width blurred, solid, or merged glass bar behind the dock when space is reserved and a window is maximized."),
+    ("Büyütülmüş pencerede çubuk geri çekilsin", "Step the bar back for maximized windows"),
+    ("Çubuk normalde hep görünür ve arkasındaki masaüstünü saydamlaştırır; büyütülmüş bir pencere varken geri çekilir. Bir arka plan stili seçili ve \"Pencereler dock'un altına girmesin\" açık olmalı.", "The bar stays up and keeps the desktop behind it translucent, and steps back while a window is maximized. Needs a backdrop style and \"Keep windows from going under the dock\"."),
     ("Birleşik cam çubuk", "Merged glass bar"),
     ("Dock tarzı", "Dock style"),
     ("Ayrı adalar", "Separate islands"),
