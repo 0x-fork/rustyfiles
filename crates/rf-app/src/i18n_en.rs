@@ -3182,4 +3182,6 @@ pub const EN: &[(&str, &str)] = &[
     ("Ayrıca Dock, Başlat ve masaüstü", "Plus the Dock, Start and desktop"),
     ("Explorer hiç başlamaz", "Explorer doesn't start"),
     ("Anahtarlar bir moda uymuyor", "The switches match no mode"),
+    ("Auto-play videos in preview", "Auto-play videos in preview"),
+    ("Automatically start playing video files when selected in the preview pane", "Automatically start playing video files when selected in the preview pane"),
 ];
