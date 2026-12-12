@@ -1717,8 +1717,11 @@ impl Render for QuickSearch {
                                 .gap_3()
                                 .items_center()
                                 .relative()
-                                // the New Year's frost (seasonal.rs)
-                                .when(crate::seasonal::on(cx), |d| d.child(crate::seasonal::frost(12., p.dark)))
+                                // the New Year's frost (seasonal.rs), rounded like the window's top (8 px on Windows 11, none on 10)
+                                .when(crate::seasonal::on(cx), |d| {
+                                    let corner = if rf_win::osver::build() >= 22000 { f32::from(theme::RADIUS) } else { 0. };
+                                    d.child(crate::seasonal::frost_corners(corner, 0., p.dark))
+                                })
                                 .child(Icon::new(L::Search).size(px(20.)).text_color(p.text_secondary))
                                 .child(div().flex_1().text_lg().child(crate::text_menu::input(&self.input).appearance(false))),
                         )
