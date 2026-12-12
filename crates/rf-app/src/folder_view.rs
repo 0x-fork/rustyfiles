@@ -1036,6 +1036,8 @@ pub struct FolderView {
     sorted_cache: Option<(SortSpec, u64, Arc<Vec<u32>>)>,
     /// Changes whenever `entries` do (cache key of `sorted_cache`).
     entries_gen: u64,
+    /// Entries when the grouped view was last rebuilt during a listing (see `apply`).
+    grouped_at: usize,
     /// Whether any entry is a cloud file, for the entries generation it was worked out for (the
     /// Sync column; asked several times per frame).
     cloud_cache: std::cell::Cell<Option<(u64, bool)>>,
@@ -1386,6 +1388,7 @@ impl FolderView {
             entries: Vec::new(),
             sorted_cache: None,
             entries_gen: 0,
+            grouped_at: 0,
             cloud_cache: Default::default(),
             parents: Vec::new(),
             shell_items: Vec::new(),
@@ -2558,6 +2561,7 @@ impl FolderView {
             self.soft_pending = None;
             self.entries.clear();
             self.entries_gen += 1;
+            self.grouped_at = 0;
             self.photo_aspects.clear();
             self.parents.clear();
             self.shell_items.clear();
@@ -3123,8 +3127,15 @@ impl FolderView {
         // Small folders: keep fully sorted while streaming. Huge folders: append now, sort once at the end.
         if done && self.try_install_view(view) {
             // sorted on the listing thread
-        } else if done || self.entries.len() <= 20_000 || self.group != GroupBy::None {
+        } else if done || self.entries.len() <= 20_000 {
             self.rebuild_visible();
+        } else if self.group != GroupBy::None {
+            // A rebuild sorts and groups everything, so one per batch would freeze the window: rebuild when the count has
+            // doubled. The listing thread's sorted view replaces it at the end.
+            if self.entries.len() >= self.grouped_at * 2 {
+                self.grouped_at = self.entries.len();
+                self.rebuild_visible();
+            }
         } else {
             let start = self.visible.len() as u32;
             self.visible.extend(start..self.entries.len() as u32);
