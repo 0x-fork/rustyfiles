@@ -1706,6 +1706,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Yeni klasör  (Ctrl+Shift+N)", "New folder  (Ctrl+Shift+N)"),
     ("Terminalde aç  (Ctrl+Shift+`)", "Open in Terminal  (Ctrl+Shift+`)"),
     ("Ayarlarda ara", "Search settings"),
+    ("Devamı", "More"),
+    ("Daha az", "Less"),
     ("Eşleşen ayar yok", "No setting matches"),
     ("Arama sonuçları", "Search results"),
     ("Bu sürücünün etiketini değiştirmek yönetici izni ister", "Changing this drive's label needs administrator rights"),
