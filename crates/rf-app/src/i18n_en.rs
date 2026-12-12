@@ -3182,4 +3182,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Ayrıca Dock, Başlat ve masaüstü", "Plus the Dock, Start and desktop"),
     ("Explorer hiç başlamaz", "Explorer doesn't start"),
     ("Anahtarlar bir moda uymuyor", "The switches match no mode"),
+    ("Narrow window preview", "Narrow window preview"),
+    ("Preview pane behavior on narrow or vertical monitors: Close, Float over list, or Normal (always open)", "Preview pane behavior on narrow or vertical monitors: Close, Float over list, or Normal (always open)"),
+    ("Float", "Float"),
+    ("Normal (always open)", "Normal (always open)"),
 ];
