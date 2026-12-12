@@ -313,7 +313,10 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             return
         }
         var chain: [(URL, String)] = []
-        var child = url
+        // Rebuilt from the path: a root URL that came from mountedVolumeURLs is `file:///` in a form
+        // whose deletingLastPathComponent() gives "/..", "/../.." and never equals itself, so the
+        // loop below never stopped at "/" and the Columns view listed "/" in two side columns.
+        var child = URL(fileURLWithPath: url.path, isDirectory: true)
         for _ in 0..<2 {
             let parent = child.deletingLastPathComponent()
             guard parent.path != child.path else { break }
