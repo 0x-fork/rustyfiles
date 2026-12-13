@@ -275,6 +275,9 @@ pub struct Workspace {
     open_libraries: std::collections::HashSet<PathBuf>,
     /// This window answers another app's Open/Save dialog (see `picker`).
     picker: Option<std::rc::Rc<crate::picker::PickSession>>,
+    /// The menu of an address bar arrow that is open, and the folder it lists (`None`: the drives). While it is open, resting on
+    /// another arrow opens that one's menu, as in Explorer (Discord, 2026-12-13).
+    crumb_open: Option<(Option<PathBuf>, Entity<crate::fluent_menu::MenuView>)>,
     /// Counts the dialog's size changes: only the last one is kept (`set_picker`).
     picker_size_gen: u64,
     /// Window width from the last frame (breadcrumb collapsing).
@@ -1463,6 +1466,7 @@ impl Workspace {
             side_tree: Default::default(),
             open_libraries: Default::default(),
             picker: None,
+            crumb_open: None,
             picker_size_gen: 0,
             viewport_w: 1300.,
             crumb_room: Default::default(),
@@ -2501,6 +2505,7 @@ impl Workspace {
     /// Breadcrumb chevron: pick a subfolder of `dir` (or a drive when `dir` is None).
     fn crumb_menu(&mut self, dir: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let is_drives = dir.is_none();
+        let dir_shown = dir.clone();
         // List on a worker (can stall on network/optical drives); the shell thread only shows the menu.
         let listing = cx.background_spawn(async move {
             let mut entries: Vec<(String, PathBuf)> = match &dir {
@@ -2525,7 +2530,7 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             use crate::fluent_menu::{Item, Menu, MenuIcon};
             let entries = listing.await;
-            let _ = this.update_in(cx, |_, window, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 let me = cx.entity().downgrade();
                 let folder = MenuIcon::Tinted(L::Folder, crate::theme::kind_color(crate::icons::Category::Folder, true));
                 let items: Vec<Item> = if entries.is_empty() {
@@ -2545,10 +2550,19 @@ impl Workspace {
                 };
                 // (the surface of the file list's menu in either look, issue 294: in the Explorer look this list came on the other
                 // menus' material while the context menu beside it was Explorer's opaque one)
-                crate::fluent_menu::show_context_original_icons(Menu { quick: Vec::new(), items }, pos, window, cx);
+                let view = crate::fluent_menu::show_context_original_icons(Menu { quick: Vec::new(), items }, pos, window, cx);
+                this.crumb_open = Some((dir_shown, view));
             });
         })
         .detach();
+    }
+
+    /// The pointer came onto the arrow of `dir`: when the menu of another arrow is open, this arrow's menu takes its place.
+    fn crumb_hovered(&mut self, dir: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let other_open = self.crumb_open.as_ref().is_some_and(|(shown, view)| *shown != dir && crate::fluent_menu::is_showing(view, cx));
+        if other_open {
+            self.crumb_menu(dir, window, cx);
+        }
     }
 
     /// Boşluk: DirectLook'a (ayrı süreç) aç/kapat iletisi. DirectLook kapalıyken bir şey yapmaz.
@@ -5499,6 +5513,14 @@ impl Workspace {
                 .rounded(theme::RADIUS_SM)
                 .hover(|s| s.bg(p.hover))
                 .child(Icon::new(L::ChevronRight).size(px(12.)).text_color(p.text_tertiary))
+                .on_hover({
+                    let dir = dir.clone();
+                    cx.listener(move |this, hovered: &bool, window, cx| {
+                        if *hovered {
+                            this.crumb_hovered(dir.clone(), window, cx);
+                        }
+                    })
+                })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.crumb_menu(dir.clone(), window, cx);
