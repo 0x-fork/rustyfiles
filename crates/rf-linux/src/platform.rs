@@ -2401,18 +2401,19 @@ pub mod watch {
     use std::path::Path;
     use std::time::Duration;
 
-    pub struct DirWatch;
+    /// Keeps the watch alive (crate::inotify); drop to stop.
+    pub struct DirWatch(#[allow(dead_code)] crate::inotify::Watch);
     #[derive(Debug, Clone, Default)]
     pub struct Changes {
         pub names: Vec<String>,
         pub rescan: bool,
     }
 
-    pub fn watch_dir(_dir: &Path, _debounce: Duration, _on_change: impl Fn() + Send + Sync + 'static) -> anyhow::Result<DirWatch> {
-        Ok(DirWatch)
+    pub fn watch_dir(dir: &Path, debounce: Duration, on_change: impl Fn() + Send + Sync + 'static) -> anyhow::Result<DirWatch> {
+        Ok(DirWatch(crate::inotify::watch(dir, debounce, move |_| on_change())?))
     }
-    pub fn watch_dir_changes(_dir: &Path, _debounce: Duration, _on_change: impl Fn(Changes) + Send + Sync + 'static) -> anyhow::Result<DirWatch> {
-        Ok(DirWatch)
+    pub fn watch_dir_changes(dir: &Path, debounce: Duration, on_change: impl Fn(Changes) + Send + Sync + 'static) -> anyhow::Result<DirWatch> {
+        Ok(DirWatch(crate::inotify::watch(dir, debounce, move |b| on_change(Changes { names: b.names, rescan: b.rescan }))?))
     }
 }
 

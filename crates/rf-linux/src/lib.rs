@@ -8,6 +8,7 @@
 
 mod ops;
 mod devices;
+mod inotify;
 pub mod platform;
 mod stubs;
 mod thumbnails;
