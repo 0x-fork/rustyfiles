@@ -182,6 +182,20 @@ impl DesktopView {
 
     // ---------- shortcuts, Open with ----------
 
+    /// "Dock'a sabitle": pins the selected virtual icon, folder, shortcut, or app to the dock.
+    pub(super) fn pin_selection_to_dock(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selection_ids().into_iter().next() else { return };
+        let Some(it) = self.item(&id).cloned() else { return };
+        let name = self.shown_name(&it, false);
+        match it.origin {
+            Origin::Virtual(kind) => crate::dock::own_pins::pin_desktop_virtual(kind, name, cx),
+            _ => {
+                let Some(path) = self.path_of(&id) else { return };
+                crate::dock::own_pins::pin_desktop_path(path, it.is_dir, name, cx);
+            }
+        }
+    }
+
     /// "Kısayol oluştur": a shortcut to each selected file or folder, on the user's own Desktop.
     pub(super) fn create_shortcuts(&mut self, cx: &mut Context<Self>) {
         if let Err(why) = policy::add_to_desktop(self.read_only()) {
