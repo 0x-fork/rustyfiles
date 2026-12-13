@@ -360,6 +360,16 @@ pub fn is_open(cx: &App) -> bool {
     panel(cx).is_some_and(|p| p.open.is_some() || p.after.is_some())
 }
 
+/// Whether `hwnd` is one of the dock's panel windows.
+pub(super) fn is_panel_window(hwnd: isize, cx: &App) -> bool {
+    hwnd != 0 && panel(cx).is_some_and(|p| p.slots.iter().any(|s| s.hwnd == hwnd))
+}
+
+/// The window that had foreground before the currently open panel took it, if any.
+pub(super) fn previous_window(cx: &App) -> Option<isize> {
+    panel(cx).filter(|p| p.open.is_some()).map(|p| p.previous).filter(|&h| h != 0)
+}
+
 /// The Start panel's view (the file answers from the main app are handed to it).
 pub fn view(cx: &App) -> Option<Entity<StartView>> {
     panel(cx).and_then(|p| p.start.clone())
@@ -400,21 +410,6 @@ pub fn focus_start_field(cx: &mut App) {
 pub fn start_field_context_menu(screen_pos: Point<Pixels>, cx: &mut App) {
     let Some(hooks) = panel(cx).and_then(|p| p.slot(PanelId::START)).map(|s| s.hooks.clone()) else { return };
     hooks.field_context_menu(screen_pos, cx);
-}
-
-/// A right click on the island's Start button: the Start panel with the button's own menu (`sys_menu.rs`) open in it. The panel is
-/// opened on this monitor's dock when it is not the open one there; a panel that is open gets the menu at once.
-pub fn start_system_menu_on(mon: MonId, cx: &mut App) {
-    let open_here = panel(cx).is_some_and(|p| p.open == Some(PanelId::START)) && host::active(cx) == mon;
-    if open_here {
-        if let Some(v) = view(cx) {
-            // (after the current effects: the click may come from a view that is being updated)
-            cx.defer(move |cx| v.update(cx, |me, cx| me.open_sys_menu(cx)));
-        }
-        return;
-    }
-    super::sys_menu::want();
-    toggle_start_on(mon, cx);
 }
 
 /// The island button's click on this monitor's dock: opens the Start panel there, closes it when it is the open one there (open on
@@ -527,6 +522,7 @@ fn dark_now(island: &RefCell<IslandGlass>) -> bool {
 }
 
 fn open_panel(id: PanelId, cx: &mut App) {
+    super::sys_menu::close(CloseCause::ForegroundLost, cx);
     // the dock whose island asked is the one the panel sits above: everything below asks about THAT monitor
     let want = panel(cx).map_or(MonId::HOME, |p| p.want_mon);
     host::force_active(want, cx);
@@ -1014,6 +1010,7 @@ pub fn shutdown(cx: &mut App) {
     // the pop-ups above the icons (made when first needed) go with the dock
     super::app_menu::shutdown(cx);
     super::island_menu::shutdown(cx);
+    super::sys_menu::shutdown(cx);
     super::hover_preview::shutdown(cx);
     super::tray_tip::shutdown(cx);
     super::tray_strip::shutdown(cx);
@@ -1032,6 +1029,7 @@ pub fn only_panels_left(cx: &App) -> bool {
     let mut mine: Vec<WindowId> = panel(cx).map(|p| p.slots.iter().map(|s| s.window).collect()).unwrap_or_default();
     mine.extend(super::app_menu::window_ids(cx));
     mine.extend(super::island_menu::window_ids(cx));
+    mine.extend(super::sys_menu::window_ids(cx));
     mine.extend(super::hover_preview::window_ids(cx));
     mine.extend(super::tray_tip::window_ids(cx));
     let open: Vec<WindowId> = cx.windows().iter().map(|w| w.window_id()).collect();

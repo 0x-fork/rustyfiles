@@ -446,6 +446,7 @@ impl Render for LeftIsland {
         let k = super::host::side_size_on(self.mon, cx);
         let me = cx.entity();
         let mon = self.mon;
+        let logo_glass = self.glass.clone();
         let vertical = super::host::vertical(cx);
         let logo = div()
             .id("dock-logo")
@@ -458,22 +459,14 @@ impl Render for LeftIsland {
             .child(start_button::logo(frames, k, scale_factor, pal.mix, crate::seasonal::on(cx)))
             .child(canvas(|_, _, _| (), move |bounds, _, window, _| pointer_probe(me, bounds, window)).absolute().size_full())
             .on_mouse_down(MouseButton::Left, cx.listener(|me, _, _, cx| me.logo_press(cx)))
-            // a right click: the button's own menu of system tools, in the Start panel (as Windows' Start button has one; ours only
-            // when the Start panel is ours)
-            // (a plain handler, NOT a listener of this view: opening the panel makes every left island draw again, and a view cannot be
-            // updated from inside its own update; the first version did that and the dock ended with a panic on the first right click)
+            // A right click opens the Start button's own menu of system tools in a standalone pop-up window (issue 156).
             .on_mouse_up(MouseButton::Right, move |ev: &MouseUpEvent, _, cx| {
                 // Shift+Right-click anywhere on the island opens the dock's own menu instead of Start's.
                 if ev.modifiers.shift {
                     return;
                 }
                 cx.stop_propagation();
-                if own_start(cx) {
-                    super::panel::start_system_menu_on(mon, cx);
-                } else {
-                    // our Start is off: Windows' own menu, as its Start button's right click gives (issue 156: it did nothing)
-                    rf_win::dock::triggers::power_user_menu();
-                }
+                super::sys_menu::open(mon, logo_glass.clone(), cx);
             })
             .on_mouse_up(MouseButton::Left, cx.listener(|me, _, _, cx| me.logo_release(true, cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|me, _, _, cx| me.logo_release(false, cx)))
