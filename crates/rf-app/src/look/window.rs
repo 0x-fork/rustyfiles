@@ -549,15 +549,16 @@ impl LookWindow {
             .items_center()
             .justify_center()
             .rounded(theme::RADIUS_SM)
-            .when(active, |d| d.bg(p.selection))
-            .hover(|s| s.bg(p.hover))
-            .active(|s| s.bg(p.pressed))
+            // a switch that is on is filled with the accent colour and its symbol drawn in the colour made for it: the faint selection
+            // tone alone could not be told from off over a dark picture (#2382)
+            .when(active, |d| d.bg(p.accent))
+            .when(!active, |d| d.hover(|s| s.bg(p.hover)).active(|s| s.bg(p.pressed)))
             // The button lies on the bar's drag area, which is a caption to Windows. A press there that nobody stops goes to Windows'
             // own caption handling, which waits to see whether the window is being dragged and swallows the release: the click never
             // came (the always-on-top button could not be switched off). Stopped here, the press is the button's alone and the release
             // arrives; the rest of the bar still drags the window.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(Icon::new(icon).size(px(16.)))
+            .child(Icon::new(icon).size(px(16.)).when(active, |i| i.text_color(p.accent_text)))
             .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
     }
 
