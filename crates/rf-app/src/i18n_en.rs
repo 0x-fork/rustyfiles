@@ -1721,6 +1721,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Eşleşen ayar yok", "No setting matches"),
     ("Arama sonuçları", "Search results"),
     ("Bu sürücünün etiketini değiştirmek yönetici izni ister", "Changing this drive's label needs administrator rights"),
+    ("Birim etiketi", "Volume label"),
+    ("Etiket yok", "No label"),
     ("Konu", "Subject"),
     ("Yorum", "Comment"),
     ("Yorumlar", "Comments"),
