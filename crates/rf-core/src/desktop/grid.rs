@@ -342,7 +342,8 @@ mod tests {
         // a bar on the left shifts the origin
         let g = Grid::new(Rect::new(60, 0, 1920, 1080), metrics(IconSize::Medium, 100));
         assert_eq!(g.origin, (60, 0));
-        assert_eq!(g.cell_rect(Cell::new(1, 2)), Rect::new(137, 150, 214, 225)); // the 45 leftover pixels are spread over the 25 columns
+        // (1860 px wide: 24 columns of 75 and 60 px left over, spread over the 24 columns, so the second column is 78 px wide)
+        assert_eq!(g.cell_rect(Cell::new(1, 2)), Rect::new(137, 150, 215, 225));
         // nothing fits: an empty grid, not a panic
         let g = Grid::new(Rect::new(0, 0, 50, 50), metrics(IconSize::Medium, 100));
         assert!(g.is_empty() && g.first_free(&HashSet::new()).is_none() && g.snap(0, 0, true).is_none());
