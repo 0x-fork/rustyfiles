@@ -458,19 +458,26 @@ fn wide_nul(s: &str) -> Vec<u16> {
 /// The folder a package family is installed in (its newest installed version), or `None` for an app that is not packaged or cannot
 /// be asked.
 pub fn package_dir(family: &str) -> Option<PathBuf> {
+    let full = package_full_names(family);
+    package_path(&full[iconpick::newest_package(&full)?])
+}
+
+/// The full names of the installed packages of a family (every installed version); empty for an app that is not packaged or cannot
+/// be asked.
+pub fn package_full_names(family: &str) -> Vec<String> {
     let family = wide_nul(family);
     let (mut count, mut buf_len) = (0u32, 0u32);
     let r = unsafe { GetPackagesByPackageFamily(family.as_ptr(), &mut count, std::ptr::null_mut(), &mut buf_len, std::ptr::null_mut()) };
     if r != ERROR_INSUFFICIENT_BUFFER || count == 0 || buf_len == 0 || count > 64 || buf_len > 1 << 16 {
-        return None;
+        return Vec::new();
     }
     let mut names: Vec<*mut u16> = vec![std::ptr::null_mut(); count as usize];
     let mut buffer = vec![0u16; buf_len as usize];
     let r = unsafe { GetPackagesByPackageFamily(family.as_ptr(), &mut count, names.as_mut_ptr(), &mut buf_len, buffer.as_mut_ptr()) };
     if r != 0 {
-        return None;
+        return Vec::new();
     }
-    let full: Vec<String> = names
+    names
         .iter()
         .take(count as usize)
         .filter(|p| !p.is_null())
@@ -479,8 +486,7 @@ pub fn package_dir(family: &str) -> Option<PathBuf> {
             let s = PCWSTR(p);
             String::from_utf16_lossy(unsafe { s.as_wide() })
         })
-        .collect();
-    package_path(&full[iconpick::newest_package(&full)?])
+        .collect()
 }
 
 /// The folder a package (by its full name) is installed in: for a package with an external location (a "sparse" one, the way
