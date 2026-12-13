@@ -451,8 +451,9 @@ pub mod fastcopy {
         pub fn mismatched(&self) -> bool { self.src_dir != self.dst_dir }
     }
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum Resolve { Replace, Skip, KeepBoth }
+    /// As on Windows: `As` is "keep both" under a name the user typed.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum Resolve { Replace, Skip, KeepBoth, As(String) }
 
     #[derive(Debug, Clone, Default)]
     pub struct Outcome {
@@ -480,11 +481,15 @@ pub mod fastcopy {
     pub fn set_disk_overrides(_list: Vec<(String, DiskKind)>) {}
     pub fn kind_for(_p: &Path) -> DiskKind { DiskKind::Unknown }
     pub fn threads_for_kind(_kind: DiskKind, _cores: usize) -> usize { 1 }
-    pub fn copy(_sources: &[PathBuf], _dest_dir: &Path, _tracker: &Tracker, _threads: usize) -> Outcome {
-        Outcome::default()
+    pub fn copy(sources: &[PathBuf], dest_dir: &Path, tracker: &Tracker, _threads: usize) -> Outcome {
+        let before = tracker.results.lock().unwrap().len();
+        let ok = crate::ops::transfer(Transfer::Copy, sources, dest_dir, tracker).is_ok();
+        let undo = tracker.results.lock().unwrap()[before..].to_vec();
+        let failed = if ok { Vec::new() } else { tracker.failures.lock().unwrap().iter().filter_map(|(_, p)| p.clone().map(|p| (p, dest_dir.to_path_buf()))).collect() };
+        Outcome { undo, failed, whole: Vec::new() }
     }
-    pub fn transfer(_kind: Transfer, _sources: &[PathBuf], _dest_dir: &Path, _tracker: Arc<Tracker>) -> anyhow::Result<bool> {
-        anyhow::bail!("file transfer not implemented on Linux yet")
+    pub fn transfer(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: Arc<Tracker>) -> anyhow::Result<bool> {
+        crate::ops::transfer(kind, sources, dest_dir, &tracker)
     }
 }
 
@@ -493,11 +498,11 @@ pub mod fastdelete {
     use std::sync::Arc;
     use crate::fileops::Tracker;
 
-    pub fn delete_permanent(_paths: &[PathBuf], _tracker: Arc<Tracker>, _threads: usize) -> anyhow::Result<bool> {
-        anyhow::bail!("delete not implemented on Linux yet")
+    pub fn delete_permanent(paths: &[PathBuf], tracker: Arc<Tracker>, _threads: usize) -> anyhow::Result<bool> {
+        crate::ops::delete_permanent(paths, &tracker)
     }
-    pub fn delete_without_shell(_paths: &[PathBuf], _tracker: Arc<Tracker>, _threads: usize) -> anyhow::Result<bool> {
-        anyhow::bail!("delete not implemented on Linux yet")
+    pub fn delete_without_shell(paths: &[PathBuf], tracker: Arc<Tracker>, _threads: usize) -> anyhow::Result<bool> {
+        crate::ops::delete_permanent(paths, &tracker)
     }
     pub fn remove_verified(_files: &[PathBuf], _dirs: &[PathBuf]) -> bool { false }
     pub fn threads_for(_paths: &[PathBuf]) -> usize { 1 }
@@ -667,17 +672,18 @@ pub mod fileops {
     pub fn shell_copy(_sources: &[PathBuf], _dest_dir: &Path, _flags: u32) -> anyhow::Result<()> {
         anyhow::bail!("not implemented on Linux yet")
     }
-    pub fn transfer(_kind: Transfer, _sources: &[PathBuf], _dest_dir: &Path) -> anyhow::Result<bool> {
-        anyhow::bail!("not implemented on Linux yet")
+    fn quiet() -> Tracker { Tracker::new(Box::new(|_, _, _| {}), Arc::new(AtomicBool::new(false))) }
+    pub fn transfer(kind: Transfer, sources: &[PathBuf], dest_dir: &Path) -> anyhow::Result<bool> {
+        crate::ops::transfer(kind, sources, dest_dir, &quiet())
     }
-    pub fn transfer_tracked(_kind: Transfer, _sources: &[PathBuf], _dest_dir: &Path, _tracker: Arc<Tracker>) -> anyhow::Result<bool> {
-        anyhow::bail!("not implemented on Linux yet")
+    pub fn transfer_tracked(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: Arc<Tracker>) -> anyhow::Result<bool> {
+        crate::ops::transfer(kind, sources, dest_dir, &tracker)
     }
-    pub fn delete(_paths: &[PathBuf], _permanent: bool) -> anyhow::Result<bool> {
-        anyhow::bail!("not implemented on Linux yet")
+    pub fn delete(paths: &[PathBuf], permanent: bool) -> anyhow::Result<bool> {
+        crate::ops::delete_tracked(paths, permanent, &quiet())
     }
-    pub fn delete_tracked(_paths: &[PathBuf], _permanent: bool, _tracker: Arc<Tracker>) -> anyhow::Result<bool> {
-        anyhow::bail!("not implemented on Linux yet")
+    pub fn delete_tracked(paths: &[PathBuf], permanent: bool, tracker: Arc<Tracker>) -> anyhow::Result<bool> {
+        crate::ops::delete_tracked(paths, permanent, &tracker)
     }
     pub fn rename(_path: &Path, _new_name: &str) -> anyhow::Result<bool> {
         anyhow::bail!("not implemented on Linux yet")
