@@ -207,6 +207,14 @@ pub fn rect_for(form: Form, kind: Option<Kind>, anchor: Rect, unit: f32, full_sc
     Rect::new(left, bottom - h, left + w, bottom)
 }
 
+/// The monitor HyperIsland shows on: the one that holds the centre of the window in front (the user is looking there), else the
+/// primary one. `monitors` are the monitors that have a Dock. Pure.
+pub fn target_monitor(front: Option<Rect>, monitors: &[Rect], primary: Rect) -> Rect {
+    let Some(f) = front else { return primary };
+    let (x, y) = ((f.left + f.right) / 2, (f.top + f.bottom) / 2);
+    monitors.iter().copied().find(|m| x >= m.left && x < m.right && y >= m.top && y < m.bottom).unwrap_or(primary)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -256,6 +264,15 @@ mod tests {
         i.collapse(10_000);
         i.tick(10_000 + 1500);
         assert_eq!(i.form(), Form::Hidden);
+    }
+
+    #[test]
+    fn the_island_follows_the_monitor_of_the_window_in_front() {
+        let (a, b) = (Rect::new(0, 0, 2560, 1440), Rect::new(2560, -400, 4480, 680));
+        assert_eq!(target_monitor(Some(Rect::new(2700, -300, 3800, 500)), &[a, b], a), b);
+        assert_eq!(target_monitor(Some(Rect::new(100, 100, 900, 700)), &[a, b], a), a);
+        assert_eq!(target_monitor(None, &[a, b], a), a);
+        assert_eq!(target_monitor(Some(Rect::new(9000, 0, 9100, 100)), &[a, b], a), a, "off every monitor: the primary");
     }
 
     #[test]

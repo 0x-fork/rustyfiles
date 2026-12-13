@@ -746,6 +746,11 @@ pub fn claim_active(mon: MonId, cx: &mut App) -> bool {
     active(cx) == mon
 }
 
+/// Whether the dock on this monitor is hidden for a full-screen program.
+pub(super) fn is_fullscreen_on(mon: MonId, cx: &App) -> bool {
+    cx.try_global::<Host>().and_then(|h| h.dock(mon)).is_some_and(|d| d.fullscreen)
+}
+
 /// A panel is being opened on this monitor.
 pub(super) fn force_active(mon: MonId, cx: &mut App) {
     if let Some(h) = host_mut(cx)

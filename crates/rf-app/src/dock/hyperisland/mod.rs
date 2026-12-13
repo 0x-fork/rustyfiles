@@ -53,6 +53,8 @@ struct Hyper {
     hide: Option<Task<()>>,
     /// The alerts' sources (dropped with HyperIsland: nothing is watched while it is off).
     _sources: Option<sources::Sources>,
+    /// Shown in its full-screen form: alone at the bottom of a monitor whose Dock is hidden for a full-screen program.
+    full_screen: bool,
 }
 
 impl Global for Hyper {}
@@ -84,7 +86,7 @@ fn start(cx: &mut App) {
     };
     let hwnd = window.read_with(cx, |v, _| v.hwnd()).unwrap_or(0);
     grow_host::set_hyper_hooks(Some(HyperHooks { redraw, place_again: refresh }), cx);
-    cx.set_global(Hyper { window, hwnd, model: Island::new(), shown: false, closing: false, timer: None, hide: None, _sources: None });
+    cx.set_global(Hyper { window, hwnd, model: Island::new(), shown: false, closing: false, timer: None, hide: None, _sources: None, full_screen: false });
     let started = sources::start(cx);
     if let Some(h) = hyper_mut(cx) {
         h._sources = Some(started);
@@ -102,6 +104,11 @@ fn stop(cx: &mut App) {
     let h = cx.remove_global::<Hyper>();
     let _ = h.window.update(cx, |_, window, _| window.remove_window());
     log::info!("hyperisland: stopped");
+}
+
+/// Whether it shows in its full-screen form (no island grows then: the view fills its window).
+pub(crate) fn full_screen(cx: &App) -> bool {
+    cx.try_global::<Hyper>().is_some_and(|h| h.full_screen)
 }
 
 /// The activities and the form now, for the view.
@@ -136,6 +143,27 @@ fn refresh(cx: &mut App) {
         }
         return;
     }
+    // the monitor the user is looking at: the one of the window in front (unless a panel is open on another monitor's dock)
+    let docks: Vec<(host::MonId, Rect)> = host::dock_monitors(cx).into_iter().map(|(m, info)| (m, info.rect)).collect();
+    let rects: Vec<Rect> = docks.iter().map(|(_, r)| *r).collect();
+    let primary = docks.iter().find(|(m, _)| m.is_home()).or(docks.first()).map(|(_, r)| *r).unwrap_or(Rect::new(0, 0, 1, 1));
+    let target = rules::target_monitor(rf_win::dock::fullscreen::foreground().map(|f| f.rect), &rects, primary);
+    if let Some((mon, _)) = docks.iter().find(|(_, r)| *r == target) {
+        host::claim_active(*mon, cx);
+    }
+    let mon = host::active(cx);
+    if host::is_fullscreen_on(mon, cx) {
+        // the Dock there is hidden for a full-screen program: alone at the monitor's bottom, never over exclusive full screen (a game
+        // drawing straight to the screen would break or drop out of it)
+        if rf_win::dock::fullscreen::exclusive_d3d() {
+            return;
+        }
+        let Some((scale, _)) = host::monitor_work(cx) else { return };
+        let monitor = docks.iter().find(|(m, _)| *m == mon).map_or(target, |(_, r)| *r);
+        show_full_screen(hwnd, rules::rect_for(form, kind, monitor, scale, true), cx);
+        schedule(cx);
+        return;
+    }
     let Some(cfg) = grow_host::config_hyper(cx) else { return };
     let (Some(glass), Some((scale, _)), Some(island)) = (host::visible_glass_rect(Kind::Middle, cx), host::monitor_work(cx), host::island_glass(Kind::Middle, cx)) else {
         return;
@@ -145,11 +173,17 @@ fn refresh(cx: &mut App) {
     let Some(grown) = grow_host::prepare(Prep { owner: Owner::Hyper, cfg, side: Side::Left, island_glass: glass, panel: content, hwnd, island, dark, scale }, cx) else {
         return;
     };
+    let was_full_screen = cx.try_global::<Hyper>().is_some_and(|h| h.full_screen);
     if let Some(h) = hyper_mut(cx) {
         h.closing = false;
         h.hide = None;
+        h.full_screen = false;
     }
-    if !shown {
+    if was_full_screen {
+        // (the full-screen program went while HyperIsland stood alone: it is shown again as the island's growth)
+        hide_full_screen(cx);
+        show(hwnd, grown, dark, cx);
+    } else if !shown {
         show(hwnd, grown, dark, cx);
     } else {
         cx.spawn(async move |cx| {
@@ -188,8 +222,51 @@ fn show(hwnd: isize, grown: Rect, dark: bool, cx: &mut App) {
     .detach();
 }
 
+/// The full-screen form: the window stands at `rect`, topmost and not activated, with a glass of its own (no island grows: the Dock is
+/// hidden). It appears in one step; the island's spring is for the Dock.
+fn show_full_screen(hwnd: isize, rect: Rect, cx: &mut App) {
+    grow_host::abort_of(Slot::Hyper, cx);
+    let Some(h) = hyper_mut(cx) else { return };
+    let first = !h.full_screen || !h.shown;
+    h.full_screen = true;
+    h.shown = true;
+    h.closing = false;
+    let window = h.window;
+    cx.spawn(async move |cx| {
+        geo::show_at(hwnd, rect);
+        if first {
+            cx.update(|cx| {
+                let _ = window.update(cx, |v, window, cx| {
+                    v.on_hidden(window, cx);
+                    v.on_shown(false, window, cx);
+                });
+            });
+        }
+    })
+    .detach();
+    redraw(cx);
+}
+
+fn hide_full_screen(cx: &mut App) {
+    let Some(h) = cx.try_global::<Hyper>() else { return };
+    let (hwnd, window) = (h.hwnd, h.window);
+    geo::hide(hwnd);
+    let _ = window.update(cx, |v, window, cx| v.on_hidden(window, cx));
+    if let Some(h) = hyper_mut(cx) {
+        h.shown = false;
+    }
+}
+
 /// The last activity is over: the glass goes back into the island, then the window is hidden.
 fn close(cx: &mut App) {
+    if cx.try_global::<Hyper>().is_some_and(|h| h.full_screen) {
+        hide_full_screen(cx);
+        if let Some(h) = hyper_mut(cx) {
+            h.full_screen = false;
+            h.timer = None;
+        }
+        return;
+    }
     let Some(ms) = grow_host::begin_close_of(Slot::Hyper, cx) else {
         hide_now(cx);
         return;

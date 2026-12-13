@@ -85,10 +85,12 @@ fn words_of(a: &Activity) -> (String, Option<f32>) {
 
 impl Render for HyperView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(grown) = grow_host::view_frame_of(Owner::Hyper, cx).filter(|_| self.shown) else {
+        let grown = grow_host::view_frame_of(Owner::Hyper, cx).filter(|_| self.shown);
+        let alone = self.shown && grown.is_none() && super::full_screen(cx);
+        if grown.is_none() && !alone {
             return div().size_full().into_any_element();
-        };
-        if grown.moving {
+        }
+        if grown.is_some_and(|g| g.moving) {
             window.request_animation_frame();
         }
         let Some(island) = super::super::host::island_glass(super::super::host::Kind::Middle, cx) else {
@@ -96,7 +98,7 @@ impl Render for HyperView {
         };
         let (pal, _) = super::super::host::frame_palette(&island, window);
         let look = Look::of(pal);
-        let fill = glass_watch::dock_panel_fill(look.dark, grown.plain);
+        let fill = glass_watch::dock_panel_fill(look.dark, grown.map_or_else(|| self.popup.as_ref().is_none_or(|g| g.fallback()), |g| g.plain));
         let (text, secondary) = (look.pal.text().hsla(), look.pal.text_secondary().hsla());
         let accent: Hsla = look.accent.into();
         let (form, compact, minimal) = super::model(cx).map_or((Form::Hidden, None, None), |m| (m.form(), m.compact().cloned(), m.minimal().cloned()));
@@ -127,7 +129,8 @@ impl Render for HyperView {
             .id("hyperisland")
             .relative()
             .size_full()
-            .children(Some(super::super::grow_view::wash(&grown, fill)))
+            .children(grown.map(|g| super::super::grow_view::wash(&g, fill)))
+            .when(alone, |d| d.rounded_full().bg(fill))
             .text_size(px(13.))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|_, ev: &KeyDownEvent, _, cx| {
@@ -137,7 +140,10 @@ impl Render for HyperView {
                 }
             }))
             .child(
-                super::super::grow_view::body(&grown, body)
+                match grown {
+                    Some(g) => super::super::grow_view::body(&g, body),
+                    None => div().absolute().size_full().child(body),
+                }
                     .id("hyperisland-body")
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| {

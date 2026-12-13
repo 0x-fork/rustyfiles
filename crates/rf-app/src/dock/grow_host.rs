@@ -235,11 +235,6 @@ pub fn active_for(id: PanelId, cx: &App) -> bool {
     grow_ref(Slot::Panel, cx).is_some_and(|g| g.owner == Owner::Panel(id))
 }
 
-/// Whether `owner` has a growth going on.
-pub fn active_of(owner: Owner, cx: &App) -> bool {
-    grow_ref(owner.slot(), cx).is_some_and(|g| g.owner == owner)
-}
-
 struct Grow {
     owner: Owner,
     /// The monitor whose dock the panel grows out of.
