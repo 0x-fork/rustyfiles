@@ -2192,6 +2192,9 @@ pub mod thumbs {
 }
 
 pub mod toast_post {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+
     pub struct Button {
         pub label: String,
         pub argument: String,
@@ -2206,10 +2209,73 @@ pub mod toast_post {
         pub stays: bool,
     }
 
-    pub fn show(_app_id: &str, _toast: &Toast<'_>, _on_activate: impl Fn(String) + Send + Sync + 'static) -> anyhow::Result<()> {
+    // The desktop's own notifications (any freedesktop notification daemon: mako, dunst, swaync, GNOME's, KDE's) through
+    // notify-send, which waits for a click and prints the chosen action. Issue 2: as a stub Ferry's "Accept?" question and its
+    // "received" note never showed on Linux. notify-send rather than a D-Bus crate: no new dependency, and libnotify is on
+    // practically every desktop.
+
+    /// The notifications on screen, by tag, with the id the daemon gave them (to close or replace them).
+    static SHOWN: parking_lot::Mutex<Vec<(String, u32)>> = parking_lot::Mutex::new(Vec::new());
+
+    pub fn available() -> bool { crate::on_path("notify-send") }
+
+    pub fn show(_app_id: &str, toast: &Toast<'_>, on_activate: impl Fn(String) + Send + Sync + 'static) -> anyhow::Result<()> {
+        let mut cmd = Command::new("notify-send");
+        cmd.args(["--app-name=rustyfiles", "--icon=rustyfiles", "--print-id"]);
+        // (one that asks stays until answered, as the Windows toast with scenario "reminder" does)
+        cmd.arg(if toast.stays { "--expire-time=0" } else { "--expire-time=8000" });
+        if let Some(id) = id_of(toast.tag) {
+            cmd.arg(format!("--replace-id={id}"));
+        }
+        let mut arguments = Vec::new();
+        if !toast.launch.is_empty() {
+            // ("default" is the click on the notification itself)
+            cmd.arg("--action=default=Open");
+            arguments.push(("default".to_string(), toast.launch.to_string()));
+        }
+        for (i, b) in toast.buttons.iter().enumerate() {
+            cmd.arg(format!("--action=b{i}={}", b.label));
+            arguments.push((format!("b{i}"), b.argument.clone()));
+        }
+        cmd.arg(toast.title).arg(toast.lines.join("\n"));
+        let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+        let out = child.stdout.take().ok_or_else(|| anyhow::anyhow!("notify-send: no output"))?;
+        let tag = toast.tag.to_string();
+        std::thread::spawn(move || {
+            let mut lines = BufReader::new(out).lines();
+            // first the id, then (after a click) the action's name
+            if let Some(Ok(id)) = lines.next()
+                && let Ok(id) = id.trim().parse::<u32>()
+            {
+                let mut shown = SHOWN.lock();
+                shown.retain(|(t, _)| *t != tag);
+                shown.push((tag.clone(), id));
+            }
+            let chosen = lines.next().and_then(Result::ok);
+            let _ = child.wait();
+            SHOWN.lock().retain(|(t, _)| *t != tag);
+            if let Some(argument) = chosen.and_then(|c| arguments.into_iter().find(|(n, _)| *n == c.trim()).map(|(_, a)| a)) {
+                on_activate(argument);
+            }
+        });
         Ok(())
     }
-    pub fn remove(_app_id: &str, _tag: &str) {}
+
+    fn id_of(tag: &str) -> Option<u32> { SHOWN.lock().iter().find(|(t, _)| t == tag).map(|(_, id)| *id) }
+
+    /// Takes the notification away (the question was answered in the window, or the other side stopped waiting).
+    pub fn remove(_app_id: &str, tag: &str) {
+        let Some(id) = id_of(tag) else { return };
+        let _ = Command::new("gdbus")
+            .args([
+                "call", "--session", "--dest", "org.freedesktop.Notifications", "--object-path", "/org/freedesktop/Notifications",
+                "--method", "org.freedesktop.Notifications.CloseNotification",
+            ])
+            .arg(id.to_string())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+    }
 }
 
 pub mod tree_watch {

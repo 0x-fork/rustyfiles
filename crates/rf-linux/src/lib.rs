@@ -18,6 +18,11 @@ pub use platform::drives::{Drive, DriveKind, list_drives};
 pub use platform::known::{KnownFolder, known_folders};
 pub use platform::listing::{ListError, list_dir, stat_entry};
 
+/// Whether `program` is in a folder of $PATH (the desktop's helpers, such as notify-send, are optional).
+pub(crate) fn on_path(program: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(program).is_file()))
+}
+
 /// Milliseconds since process start (used by `RUSTYFILES_TRACE_START`).
 pub fn process_age_ms() -> u64 {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
