@@ -94,6 +94,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Yeniden adlandır", "Rename"),
     ("Geri al", "Undo"),
     ("Yolu kopyala", "Copy path"),
+    ("Adı kopyala", "Copy name"),
+    ("Adı uzantısız kopyala", "Copy name without extension"),
     ("Tırnak içinde kopyala (Ctrl+Alt+C)", "Copy in quotation marks (Ctrl+Alt+C)"),
     ("Tırnak içinde kopyala", "Copy in quotation marks"),
     ("Birlikte aç…", "Open with…"),

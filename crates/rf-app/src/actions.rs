@@ -66,6 +66,8 @@ gpui_kit::actions!(
         DownloadFromLink,
         ShowContextMenu,
         CopyPath,
+        CopyName,
+        CopyNameWithoutExtension,
         OpenWith,
         SelectLeft,
         SelectRight,
