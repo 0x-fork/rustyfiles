@@ -943,6 +943,15 @@ fn filter_enter_target(visible: &[u32], selected: &HashSet<u32>, arrow_used: boo
     Some(if opens_on_single_click(first) { FilterEnter::OpenFirst(first) } else { FilterEnter::SelectFirst })
 }
 
+/// Issue 2180: the hand shows only where one click opens the item.
+fn hand_cursor(pref: crate::settings::ClickPref, is_dir: bool) -> bool {
+    match pref {
+        crate::settings::ClickPref::Never => false,
+        crate::settings::ClickPref::Folders => is_dir,
+        crate::settings::ClickPref::Always => true,
+    }
+}
+
 pub struct FolderView {
     pub history: History,
     /// Set by the workspace while this view is one of two panes.
@@ -1874,6 +1883,7 @@ impl FolderView {
                     .rounded(theme::RADIUS_SM)
                     .text_size(list_text)
                     .relative()
+                    .when(hand_cursor(cx.global::<crate::settings::Settings>().single_click, is_dir), |d| d.cursor_pointer())
                     .when(selected, |d| d.bg(p.selection).child(theme::selection_pill(&p)))
                     // Settings → "Alternating row colors", as in Details
                     .when(!selected && alternating && vi % 2 == 1, |d| d.bg(p.stripe()))
@@ -5377,6 +5387,7 @@ impl FolderView {
             .aria_selected(selected)
             .when(is_cursor, |d| d.aria_active_descendant())
             .group("cellgrp")
+            .when(hand_cursor(cx.global::<crate::settings::Settings>().single_click, e.is_dir()), |d| d.cursor_pointer())
             .w(tile_w)
             .h(row_h - px(4.))
             .when_some(corner_check, |d, c| d.relative().child(div().absolute().top(px(5.)).left(px(5.)).child(c)))
@@ -5554,11 +5565,7 @@ impl FolderView {
     }
 
     fn opens_on_single_click(&self, ei: u32, cx: &App) -> bool {
-        match cx.global::<crate::settings::Settings>().single_click {
-            crate::settings::ClickPref::Never => false,
-            crate::settings::ClickPref::Folders => self.entries[ei as usize].is_dir(),
-            crate::settings::ClickPref::Always => true,
-        }
+        hand_cursor(cx.global::<crate::settings::Settings>().single_click, self.entries[ei as usize].is_dir())
     }
 
     fn on_row_mouse_up(&mut self, vi: usize, ev: &MouseUpEvent, cx: &mut Context<Self>) {
@@ -8131,6 +8138,7 @@ impl FolderView {
                 .items_center()
                 .text_size(list_text)
                 .relative()
+                .when(hand_cursor(prefs.single_click, e.is_dir()), |d| d.cursor_pointer())
                 .when(selected, |d| d.bg(p.selection).child(theme::selection_pill_joined(&p, sel_above, sel_below)))
                 // Settings → "Alternating row colors": by the visible index, which counts the rows as they are drawn (folded groups'
                 // rows are not in it), so the shading does not move when the list scrolls
@@ -9769,6 +9777,7 @@ fn static_column(
                 // Settings → "Alternating row colors", as in Details; the folder on the path is as dark as a hovered row, so that it
                 // still stands out from the shaded rows
                 let alternating = cx.global::<crate::settings::Settings>().alternating_rows;
+                let single_click = cx.global::<crate::settings::Settings>().single_click;
                 let hover = if alternating { pal.stripe_hover() } else { pal.hover };
                 range
                     .map(|i| {
@@ -9788,6 +9797,7 @@ fn static_column(
                             .gap_2()
                             .items_center()
                             .rounded(theme::RADIUS_SM)
+                            .when(is_dir && single_click != crate::settings::ClickPref::Never, |d| d.cursor_pointer())
                             // (with Explorer's measures the other columns write as the current one does: 12 px, the folder on the path not
                             // heavier)
                             .map(|d| if crate::settings::explorer_metrics() { d.text_size(px(12.)) } else { d.text_sm() })
@@ -10700,7 +10710,8 @@ mod row_press_tests {
 
 #[cfg(test)]
 mod filter_enter_tests {
-    use super::{FilterEnter, filter_enter_target};
+    use super::{FilterEnter, filter_enter_target, hand_cursor};
+    use crate::settings::ClickPref;
     use std::collections::HashSet;
 
     #[test]
@@ -10742,6 +10753,16 @@ mod filter_enter_tests {
         // The predicate is the existing single-click policy for this entry.
         assert_eq!(filter_enter_target(&visible, &selected, false, |ei| ei == 12), Some(FilterEnter::OpenFirst(12)));
         assert_eq!(filter_enter_target(&visible, &selected, false, |ei| ei == 4), Some(FilterEnter::SelectFirst));
+    }
+
+    #[test]
+    fn the_hand_shows_only_where_one_click_opens() {
+        assert!(!hand_cursor(ClickPref::Never, true));
+        assert!(!hand_cursor(ClickPref::Never, false));
+        assert!(hand_cursor(ClickPref::Folders, true));
+        assert!(!hand_cursor(ClickPref::Folders, false));
+        assert!(hand_cursor(ClickPref::Always, true));
+        assert!(hand_cursor(ClickPref::Always, false));
     }
 
     #[test]
