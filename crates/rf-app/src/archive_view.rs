@@ -45,6 +45,26 @@ pub fn may_be_archive_name(p: &Path) -> bool {
     is_browsable_by_name(p) || lower_name(p).ends_with(".001")
 }
 
+/// For a part of a split archive (`x.zip.004`, `x.tar.gz.002`), the archive's extension ("zip", "tar.gz") and the part's number.
+/// By the name alone.
+pub fn split_part(name: &str) -> Option<(&'static str, u32)> {
+    let (base, digits) = name.rsplit_once('.')?;
+    if digits.len() < 3 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let base = base.to_lowercase();
+    let ext: &'static str = ARCHIVE_SUFFIXES.iter().copied().find(|s| base.len() > s.len() && base.ends_with(s))?;
+    Some((&ext[1..], digits.parse().ok()?))
+}
+
+/// The first part of the split archive that `p` is a later part of (`x.zip.004`: `x.zip.001`). By the name alone.
+pub fn first_part(p: &Path) -> Option<PathBuf> {
+    let name = p.file_name()?.to_str()?;
+    let (_, n) = split_part(name)?;
+    let (base, digits) = name.rsplit_once('.')?;
+    (n > 1).then(|| p.with_file_name(format!("{base}.{:0w$}", 1, w = digits.len())))
+}
+
 /// Whether a change to `name` (a file in the archive's own folder) can have changed the contents of `archive`: the archive file
 /// itself, or any volume of a split set (`backup.7z.001`, `backup.7z.002`, …: the first one names the set, the others carry its
 /// parts). Pure: the folder view's watcher asks it for every changed name.
@@ -677,6 +697,19 @@ fn names(paths: &[PathBuf]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_split_archives_parts_are_known_by_name() {
+        assert_eq!(split_part("AmazingGame.zip.004"), Some(("zip", 4)));
+        assert_eq!(split_part("Holiday photos.TAR.GZ.002"), Some(("tar.gz", 2)));
+        assert_eq!(split_part("backup.7z.0012"), Some(("7z", 12)));
+        assert_eq!(split_part("backup.001"), None);
+        assert_eq!(split_part("notes.txt.003"), None);
+        assert_eq!(split_part("backup.zip.04"), None);
+        assert_eq!(first_part(Path::new(r"C:\d\AmazingGame.zip.004")), Some(PathBuf::from(r"C:\d\AmazingGame.zip.001")));
+        assert_eq!(first_part(Path::new("backup.7z.0012")), Some(PathBuf::from("backup.7z.0001")));
+        assert_eq!(first_part(Path::new("backup.7z.001")), None);
+    }
 
     #[test]
     fn numbered_tar_downloads_can_be_browsed_by_name() {
