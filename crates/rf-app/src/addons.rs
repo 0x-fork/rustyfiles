@@ -40,6 +40,9 @@ pub struct AddonInfo {
     /// by hand in the browser until it is in the stores; Settings puts the folder ready ([`install_extension`]).
     #[serde(default)]
     pub extension: Option<FileRef>,
+    /// New and still settling (inalterm): the Add-ons page puts the "Experimental" pill next to its name.
+    #[serde(default)]
+    pub experimental: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -473,6 +476,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn experimental_is_read_and_off_by_default() {
+        let m: Manifest = serde_json::from_str(
+            r#"{"addons":[{"id":"a","name":"A","version":"1.0.0","license":"MIT","source":"s"},
+                          {"id":"b","name":"B","version":"0.1.0","license":"MIT","source":"s","experimental":true}]}"#,
+        )
+        .unwrap();
+        assert!(!m.addons[0].experimental, "an add-on that does not say so is not experimental");
+        assert!(m.addons[1].experimental);
+    }
+
+    #[test]
     fn versions_compare_as_numbers() {
         assert!(newer("0.10.0", "0.9.9"));
         assert!(newer("1.0.0", "0.99.0"));
@@ -666,7 +680,7 @@ mod tests {
         let zip = tmp.join("demo.zip");
         rf_archive::compress(&[src.join("demo.exe")], &zip, rf_archive::Format::Zip, 5, &mut |_| {}, &|| false).unwrap();
         let sha: String = Sha256::digest(std::fs::read(&zip).unwrap()).iter().map(|b| format!("{b:02x}")).collect();
-        let mut info = AddonInfo { id: "demo".into(), name: "Demo".into(), version: "0.1.0".into(), license: "MIT".into(), source: String::new(), extension: None, files: Default::default() };
+        let mut info = AddonInfo { id: "demo".into(), name: "Demo".into(), version: "0.1.0".into(), license: "MIT".into(), source: String::new(), extension: None, files: Default::default(), experimental: false };
         info.files.insert(arch().into(), FileRef { url: zip.display().to_string(), sha256: "00".into(), size: 0 });
         let err = install(&info, &|_, _| {}, &|| false).unwrap_err();
         assert!(err.contains("SHA-256"), "{err}");

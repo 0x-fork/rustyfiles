@@ -77,7 +77,7 @@ fn page_title(page: Page, name: &str) -> String {
 }
 
 /// The quiet pill next to an experimental page's name in the page list (the same for every such page).
-fn experimental_pill(p: &Palette) -> Div {
+pub(crate) fn experimental_pill(p: &Palette) -> Div {
     div().flex_shrink_0().whitespace_nowrap().px(px(6.)).py(px(1.)).rounded_full().border_1().border_color(p.border).text_size(px(10.)).text_color(p.text_secondary).child(t!("Deneysel"))
 }
 
@@ -812,6 +812,11 @@ pub(crate) fn beside(control: AnyElement) -> Div {
 }
 
 pub(crate) fn card_body(p: &Palette, icon: L, title: SharedString, desc: Option<SharedString>, control: Option<AnyElement>) -> Div {
+    card_body_marked(p, icon, title, false, desc, control)
+}
+
+/// [`card_body`], with the "Experimental" pill after the title when `experimental` (an add-on that says so in `addons.json`).
+pub(crate) fn card_body_marked(p: &Palette, icon: L, title: SharedString, experimental: bool, desc: Option<SharedString>, control: Option<AnyElement>) -> Div {
     note_setting(&title, desc.as_deref());
     let marked = title.clone();
     let row = h_flex()
@@ -835,7 +840,13 @@ pub(crate) fn card_body(p: &Palette, icon: L, title: SharedString, desc: Option<
                         .flex_1()
                         .min_w_0()
                         .gap_0p5()
-                        .child(div().text_sm().child(title.clone()))
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .child(div().text_sm().child(title.clone()))
+                                .when(experimental, |r| r.child(experimental_pill(p))),
+                        )
                         .children(desc.map(|d| desc_view(p, &title, d))),
                 ),
         )
