@@ -65,6 +65,10 @@ pub struct LookWindow {
     pub(crate) hwnd: isize,
     /// Her yüklemede artar: içerik geçiş animasyonu yeniden başlar.
     load_gen: u64,
+    /// The fade's own count: it moves only for a file shown after a pause, not while the arrows step through a folder (issue 1949:
+    /// each picture started from invisible again, and stepping fast blinked).
+    fade_gen: u64,
+    last_load: Option<std::time::Instant>,
     /// Otomatik yeniden yükleme: dosyanın klasörü izlenir.
     _watch: Option<rf_win::watch::DirWatch>,
     _watch_task: Option<Task<()>>,
@@ -277,6 +281,8 @@ impl LookWindow {
             drag_from: None,
             hwnd,
             load_gen: 0,
+            fade_gen: 0,
+            last_load: None,
             _watch: None,
             _watch_task: None,
             focus,
@@ -387,6 +393,11 @@ impl LookWindow {
         window.set_window_title(&self.title);
         self.more_open = false;
         self.load_gen += 1;
+        let now = std::time::Instant::now();
+        if !self.last_load.is_some_and(|t| now.duration_since(t) < STEPPING) {
+            self.fade_gen += 1;
+        }
+        self.last_load = Some(now);
         self.watch(window, cx);
         cx.notify();
     }
@@ -700,6 +711,9 @@ impl LookWindow {
     }
 }
 
+/// Files shown closer together than this are a walk through the folder: the fade is not started again for each (see `fade_gen`).
+const STEPPING: Duration = Duration::from_millis(600);
+
 fn file_title(p: &std::path::Path) -> SharedString {
     let title = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.to_string_lossy().into_owned());
     crate::rtl::display_text(&title).into()
@@ -717,7 +731,7 @@ impl Render for LookWindow {
             div()
                 .size_full()
                 .child(content)
-                .with_animation(("look-fade", self.load_gen), Animation::new(Duration::from_millis(140)), |d, t| d.opacity(t))
+                .with_animation(("look-fade", self.fade_gen), Animation::new(Duration::from_millis(140)), |d, t| d.opacity(t))
                 .into_any_element()
         } else {
             content
