@@ -1528,19 +1528,12 @@ pub(crate) fn drag_archive_items_out(items: Vec<PathBuf>) {
     unsafe {
         let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
     }
-    std::thread::spawn(move || {
-        let real = match crate::archive_view::extract_items(&items, &|| false, &mut |_| {}) {
-            Ok(r) => r,
-            Err(e) => {
-                log::warn!("drag: could not extract from the archive: {e:#}");
-                return;
-            }
-        };
-        rf_win::sta::run_drag(move |owner| {
-            if let Err(e) = rf_win::dnd::drag_out_copy_only(owner, ui_thread, &real) {
-                log::warn!("drag: {e:#}");
-            }
-        });
+    rf_win::dnd::drag_asked();
+    let handle = std::thread::spawn(move || crate::archive_view::extract_items(&items, &|| false, &mut |_| {}));
+    rf_win::sta::run_drag(move |owner| {
+        if let Err(e) = rf_win::dnd::drag_out_deferred(owner, ui_thread, handle) {
+            log::warn!("drag: {e:#}");
+        }
     });
 }
 
