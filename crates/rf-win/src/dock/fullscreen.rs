@@ -413,6 +413,13 @@ fn topmost_on_monitor(monitor: Rect) -> bool {
     false
 }
 
+/// Whether a program holds the screen in exclusive Direct3D full screen (`QUNS_RUNNING_D3D_FULL_SCREEN`): nothing may be drawn over it
+/// without breaking it (HyperIsland stays away then; over a borderless full-screen window it may show).
+pub fn exclusive_d3d() -> bool {
+    use windows::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
+    unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN)
+}
+
 /// Whether a full-screen application is in front on the primary monitor right now. Cheap (a few window calls): fine to call every
 /// half second or on every foreground change.
 pub fn on_primary() -> bool {
