@@ -4,7 +4,7 @@
 
 use chrono::{DateTime, Datelike, Local, Timelike};
 use windows::Win32::Foundation::SYSTEMTIME;
-use windows::Win32::Globalization::{DATE_SHORTDATE, GetDateFormatEx, GetLocaleInfoEx, GetTimeFormatEx, LOCALE_SSHORTDATE, TIME_NOSECONDS};
+use windows::Win32::Globalization::{DATE_SHORTDATE, ENUM_DATE_FORMATS_FLAGS, GetDateFormatEx, GetLocaleInfoEx, GetTimeFormatEx, LOCALE_SSHORTDATE, TIME_NOSECONDS};
 use windows::core::PCWSTR;
 
 /// The user's own short date pattern (`dd-MMM-yy` and the like), as the regional format holds it. `None` when it cannot be read.
@@ -25,7 +25,7 @@ fn date_with_pattern(st: &SYSTEMTIME, pattern: Option<&[u16]>) -> Option<String>
     let mut d = [0u16; 80];
     if let Some(p) = pattern {
         // (with a format picture the flags must be zero)
-        let dn = unsafe { GetDateFormatEx(PCWSTR::null(), 0, Some(st), PCWSTR(p.as_ptr()), Some(&mut d), PCWSTR::null()) };
+        let dn = unsafe { GetDateFormatEx(PCWSTR::null(), ENUM_DATE_FORMATS_FLAGS(0), Some(st), PCWSTR(p.as_ptr()), Some(&mut d), PCWSTR::null()) };
         if dn > 1 {
             return Some(String::from_utf16_lossy(&d[..dn as usize - 1]));
         }
