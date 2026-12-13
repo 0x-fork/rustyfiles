@@ -166,6 +166,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Sürücüler bölümüne ekle", "Add to the Drives section"),
     ("Sürücüler bölümünden kaldır", "Remove from the Drives section"),
     ("Kenar çubuğuna sabitle", "Pin to sidebar"),
+    ("Bu kısayol bir klasörü göstermiyor: kenar çubuğuna yalnızca klasörler sabitlenebilir.", "This shortcut doesn't point at a folder: only folders can be pinned to the sidebar."),
     ("Yolu kopyala\tCtrl+Shift+C", "Copy path\tCtrl+Shift+C"),
     ("Toplu yeniden adlandır…\tF2", "Bulk rename…\tF2"),
     ("Buraya çıkar", "Extract here"),
