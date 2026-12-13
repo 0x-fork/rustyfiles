@@ -1870,7 +1870,7 @@ mod tests {
         assert!(score_with("Windows PowerShell", "power shell", true).is_some());
         assert!(score("Notepad", "note pad").is_some());
         // the match must start at a word of the name
-        assert_eq!(score("Phone Notes", "one note"), None);
+        assert_eq!(score("PhoneNotes", "one note"), None);
     }
 
     #[test]
