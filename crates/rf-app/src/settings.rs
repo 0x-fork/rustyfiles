@@ -705,6 +705,11 @@ pub struct ColumnPrefs {
     /// and the room left over is at the right end). 0: the Name column takes whatever the others leave, as before any drag.
     #[serde(skip_serializing_if = "is_zero_u16")]
     pub name_width: u16,
+    /// The Location column's width in search results once its divider was dragged (issue 2417: it had no divider at all, so its
+    /// width could not be changed). 0: it shares the free width with the Name column, as before any drag. It is kept apart from
+    /// the Type column's width because the two columns stand in the same place in different listings.
+    #[serde(skip_serializing_if = "is_zero_u16")]
+    pub location_width: u16,
 }
 
 fn is_hundred(v: &u16) -> bool {
@@ -740,6 +745,7 @@ impl Default for ColumnPrefs {
             git_widths: [240, 130, 140, 90],
             properties: Vec::new(),
             name_width: 0,
+            location_width: 0,
         }
     }
 }
