@@ -929,20 +929,160 @@ pub mod handover {
 
     pub static GATE: Gate = Gate::new();
 
-    pub fn tracing() -> bool { false }
-    pub fn trace(_step: &str) {}
-
-    pub struct Ack;
-    impl Ack {
-        pub fn done(self) -> bool { false }
-        pub fn refuse(self) -> bool { false }
+    /// Whether `RUSTYFILES_TRACE_HANDOVER` is on, as on Windows; the steps then go to the log.
+    pub fn tracing() -> bool { std::env::var_os("RUSTYFILES_TRACE_HANDOVER").is_some() }
+    pub fn trace(step: &str) {
+        if tracing() {
+            log::info!("handover: {step}");
+        }
     }
 
-    pub fn serve(_on_message: impl Fn(String, Ack) + Send + Sync + 'static) {}
-    pub fn serve_with(_app: &str, _gate: &'static Gate, _on_message: impl Fn(String, Ack) + Send + Sync + 'static) {}
-    pub fn acquire(_message: &str) -> Role { Role::Primary(InstanceGuard) }
-    pub fn send_followup(_message: &str) -> bool { false }
-    pub fn acquire_in(_app: &str, _message: &str, _lim: &Limits) -> Role { Role::Primary(InstanceGuard) }
+    // One running rustyfiles per user: a second launch hands its folder to the first through a Unix socket in
+    // $XDG_RUNTIME_DIR and ends (the Windows side does this with a named pipe). A line goes over, a line ("ok" or
+    // "no") comes back. Issue 2: without it every folder opened from another program was a new process.
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::PathBuf;
+
+    /// The socket each first instance listens on, by app name, from `acquire_in` until `serve_with` takes it.
+    static LISTENERS: parking_lot::Mutex<Vec<(String, UnixListener)>> = parking_lot::Mutex::new(Vec::new());
+
+    fn take_listener(app: &str) -> Option<UnixListener> {
+        let mut l = LISTENERS.lock();
+        let i = l.iter().position(|(a, _)| a == app)?;
+        Some(l.remove(i).1)
+    }
+
+    fn socket_path(app: &str) -> PathBuf {
+        let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        dir.join(format!("{app}-{}.sock", unsafe { libc::getuid() }))
+    }
+
+    pub struct Ack(Option<UnixStream>);
+    impl Ack {
+        fn answer(&mut self, word: &str) -> bool {
+            self.0.take().is_some_and(|mut s| s.write_all(word.as_bytes()).is_ok())
+        }
+        /// (the return is whether a quit was held back for this request: never here, `Gate::try_leave` holds none back)
+        pub fn done(mut self) -> bool { self.answer("ok\n"); false }
+        pub fn refuse(mut self) -> bool { trace("first: request refused, the second launch shows it itself"); self.answer("no\n"); false }
+    }
+    impl Drop for Ack {
+        fn drop(&mut self) { let _ = self.answer("ok\n"); }
+    }
+
+    pub fn serve(on_message: impl Fn(String, Ack) + Send + Sync + 'static) { serve_with("rustyfiles", &GATE, on_message) }
+    pub fn serve_with(app: &str, gate: &'static Gate, on_message: impl Fn(String, Ack) + Send + Sync + 'static) {
+        let Some(listener) = take_listener(app) else { return };
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let _ = stream.set_read_timeout(Some(LIMITS.connect));
+                let mut line = String::new();
+                if BufReader::new(&stream).read_line(&mut line).is_err() {
+                    continue;
+                }
+                let msg = line.trim_end_matches(['\r', '\n']).to_string();
+                let mut ack = Ack(Some(stream));
+                if !gate.admit() {
+                    ack.answer("no\n");
+                    continue;
+                }
+                on_message(msg, ack);
+            }
+        });
+    }
+
+    fn send(app: &str, message: &str, lim: &Limits) -> Option<bool> {
+        let mut s = UnixStream::connect(socket_path(app)).ok()?;
+        let _ = s.set_write_timeout(Some(lim.connect));
+        let _ = s.set_read_timeout(Some(lim.stall));
+        s.write_all(format!("{}\n", message.replace('\n', " ")).as_bytes()).ok()?;
+        let mut reply = String::new();
+        BufReader::new(&s).read_line(&mut reply).ok()?;
+        Some(reply.trim() == "ok")
+    }
+
+    /// Brings the running window forward: Wayland gives no program that right, Hyprland's own command does.
+    fn raise_running() {
+        if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() {
+            let _ = std::process::Command::new("hyprctl").args(["dispatch", "focuswindow", "class:com.rustyfiles.linux"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+        }
+    }
+
+    pub fn acquire(message: &str) -> Role { acquire_in("rustyfiles", message, &LIMITS) }
+    pub fn send_followup(message: &str) -> bool { send("rustyfiles", message, &LIMITS).unwrap_or(false) }
+    pub fn acquire_in(app: &str, message: &str, lim: &Limits) -> Role {
+        let path = socket_path(app);
+        // A "no" is asked again for a moment: the running one may be between two states (a window closing, one being made). Going on
+        // at once made a second rustyfiles with a window of its own, which then lived on in the background (issue 2).
+        let mut answer = send(app, message, lim);
+        let mut tries = 0;
+        while answer == Some(false) && tries < 6 {
+            std::thread::sleep(Duration::from_millis(250));
+            tries += 1;
+            answer = send(app, message, lim);
+        }
+        match answer {
+            Some(true) => {
+                trace(&format!("second: handed over (after {tries} retries)"));
+                std::thread::sleep(Duration::from_millis(150));
+                raise_running();
+                return Role::Forwarded;
+            }
+            // the running one is leaving: this one shows the folder itself (without the socket)
+            Some(false) => {
+                trace("second: refused, showing it here");
+                return Role::Primary(InstanceGuard);
+            }
+            None => trace("second: nobody answered, this one is the first"),
+        }
+        // nobody answered: a socket left by a crash is taken over
+        let _ = std::fs::remove_file(&path);
+        match UnixListener::bind(&path) {
+            Ok(l) => {
+                // only this user may hand folders over (the socket falls back to the shared temp folder without $XDG_RUNTIME_DIR)
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+                LISTENERS.lock().push((app.to_string(), l))
+            }
+            Err(e) => log::warn!("single instance socket {}: {e}", path.display()),
+        }
+        Role::Primary(InstanceGuard)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        static TEST_GATE: Gate = Gate::new();
+
+        #[test]
+        fn a_second_launch_is_handed_to_the_first() {
+            let app = format!("rf-test-{}", std::process::id());
+            let lim = Limits { connect: Duration::from_secs(1), stall: Duration::from_secs(2), exit_wait: Duration::from_secs(1) };
+            // nobody there: this one is the first, and holds the socket
+            assert!(matches!(acquire_in(&app, "", &lim), Role::Primary(_)));
+            let (tx, rx) = std::sync::mpsc::channel();
+            serve_with(&app, &TEST_GATE, move |m, ack| {
+                let _ = tx.send(m);
+                ack.done();
+            });
+            assert!(matches!(send(&app, "/tmp/some folder", &lim), Some(true)));
+            assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), "/tmp/some folder");
+            let _ = std::fs::remove_file(socket_path(&app));
+        }
+
+        #[test]
+        fn a_socket_left_by_a_crash_is_taken_over() {
+            let app = format!("rf-test-stale-{}", std::process::id());
+            let lim = Limits { connect: Duration::from_secs(1), stall: Duration::from_secs(1), exit_wait: Duration::from_secs(1) };
+            // a socket file nobody listens on
+            drop(UnixListener::bind(socket_path(&app)).unwrap());
+            assert!(matches!(acquire_in(&app, "", &lim), Role::Primary(_)));
+            assert!(take_listener(&app).is_some());
+            let _ = std::fs::remove_file(socket_path(&app));
+        }
+    }
 }
 
 pub mod hash {
