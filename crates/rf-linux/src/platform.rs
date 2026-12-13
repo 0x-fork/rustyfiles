@@ -555,6 +555,7 @@ pub mod fileinfo {
         pub accessed_ms: i64,
         pub attrs: u32,
         pub opens_with: Option<String>,
+        pub type_name: Option<String>,
     }
 
     pub fn info(path: &Path) -> std::io::Result<Info> {
@@ -567,6 +568,7 @@ pub mod fileinfo {
     }
     pub fn size_on_disk(_path: &Path) -> Option<u64> { None }
     pub fn opens_with(_path: &Path) -> Option<String> { None }
+    pub fn type_name(_path: &Path) -> Option<String> { None }
     pub fn zone_blocked(_path: &Path) -> bool { false }
     pub fn streams(_path: &Path) -> Vec<(String, u64)> { Vec::new() }
     pub fn mark_downloaded(_path: &Path, _from: &str) -> std::io::Result<()> { Ok(()) }

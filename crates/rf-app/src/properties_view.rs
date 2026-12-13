@@ -1171,7 +1171,9 @@ impl PropsView {
                 Some(Ok(i)) => {
                     if let Some(e) = self.entry() {
                         let ext = ext_of(path);
-                        let label = crate::icons::type_label(&e).to_string();
+                        // The name Windows gives the type wins. It is the name Explorer shows for an archive.
+                        // Our own label stays for a type Windows has no name for and for a folder.
+                        let label = i.type_name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| crate::icons::type_label(&e).to_string());
                         let label = if i.is_dir || ext.is_empty() { label } else { format!("{label} (.{ext})") };
                         card1.push(row(p, t!("Tür"), label));
                     }
@@ -2017,6 +2019,7 @@ fn archive_item_info(archive: &Path, inner: &Path) -> Result<Info, String> {
         accessed_ms: 0,
         attrs: 0,
         opens_with: None,
+        type_name: None,
     })
 }
 
