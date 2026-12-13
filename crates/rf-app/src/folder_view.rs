@@ -506,8 +506,10 @@ pub enum FolderEvent {
     /// Dual pane: show a folder in the other pane.
     OpenInOtherPane(Location),
     OpenInNewWindow(Location),
-    /// Space / Esc: open or close Quick Look for the focused item.
+    /// Space toggles the user's chosen previewer for the focused item.
     QuickLook,
+    /// Esc closes the DirectLook window even when Space belongs to QuickLook (issue 1929).
+    CloseDirectLook,
     /// Escape with nothing of the list's own to undo (no rename, no DirectLook): an Open / Save dialog closes on it (issue 389).
     Escape,
     /// Browsing into a protected archive: (archive, the given password was wrong).
@@ -11020,7 +11022,7 @@ impl Render for FolderView {
                     return;
                 }
                 if QUICK_LOOK_OPEN.load(Ordering::Relaxed) {
-                    cx.emit(FolderEvent::QuickLook);
+                    cx.emit(FolderEvent::CloseDirectLook);
                     return;
                 }
                 if this.renaming.is_some() {
