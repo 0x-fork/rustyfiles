@@ -48,6 +48,9 @@ final class BrowserTab {
     var right: BrowserTab?
     var searchHits: [String] = []
     var searchDone = false
+    /// A list of the hits so far is being made: the next one waits for it (a search with
+    /// thousands of hits would otherwise pile them up and show nothing until it ended).
+    var searchGathering = false
 
     init(url: URL) { self.url = url.standardizedFileURL }
 
@@ -1175,6 +1178,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         t.search?.cancel()
         t.searchHits = []
         t.searchDone = false
+        t.searchGathering = false
         let pl = listFor(t) ?? list
         // "tag:red AND work", "tag:red OR blue NOT done" (Windows' tag query): Spotlight's tags
         if let expr = TagQuery.expression(spec.query) {
@@ -1206,6 +1210,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         pollSearch(t, id: id, shown: 0)
     }
 
+    private static let liveSearchRows = 500
+
     private func pollSearch(_ t: BrowserTab, id: Int, shown: Int) {
         guard t.loadID == id, let job = t.search else { return }
         let fresh = job.take()
@@ -1218,14 +1224,23 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
                 ? String(localized: "Search finished · \(count.formatted()) found")
                 : String(localized: "Searching… \(count.formatted()) found in \(Int(job.foldersSeen()).formatted()) folders")
         }
-        if count != shown || done {
-            let paths = t.searchHits, label = t.url.absoluteString
+        // while the walk goes on the list is the first hits (made at once, however many more come),
+        // when it is done it is all of them
+        let want = done ? count : min(count, Self.liveSearchRows)
+        var shownNext = shown
+        if (want != shown && !t.searchGathering) || done {
+            shownNext = want
+            t.searchGathering = true
+            let paths = Array(t.searchHits.prefix(want)), label = t.url.absoluteString
             let pl = listFor(t) ?? list
             let (column, ascending, first, hidden) = (pl.sortKey.sort, pl.ascending, pl.foldersFirst, pl.showHidden)
             Task.detached(priority: .userInitiated) {
                 let f = Folder.gathered(label: label, paths: paths, column: column, ascending: ascending, foldersFirst: first, showHidden: hidden)
                 await MainActor.run { [weak self] in
                     guard let self, t.loadID == id else { return }
+                    t.searchGathering = false
+                    // a list made before the last one is not shown after it
+                    if !done && t.searchDone { return }
                     if let l = self.listFor(t), l.url == t.url {
                         t.selection = l.selectedNames
                         t.scrollY = l.scrollY
@@ -1238,7 +1253,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             }
         }
         guard !done else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.pollSearch(t, id: id, shown: count) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.pollSearch(t, id: id, shown: shownNext) }
     }
 
     /// The archive is listed (or not): show the folder in it, or ask for its password.
