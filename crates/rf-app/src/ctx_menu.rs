@@ -754,6 +754,23 @@ impl FolderView {
             let d = target_dir.clone();
             v.push(Item::action(t!("inalterm'de aç"), icon(L::SquareTerminal), move |_, _| open_in_inalterm(d.clone())));
         }
+        if self.home_target().is_some() {
+            // Home's recent items: take one off this list (issue 2360). The file stays, and Windows' own recent items are left
+            // alone; the item comes back when it is used again, as with "Clear" above the list.
+            let gone: Vec<PathBuf> = items.to_vec();
+            v.push(Item::action(t!("Son kullanılanlardan kaldır"), icon(L::ListX), move |_, cx| {
+                let at = crate::places::now_ms_pub();
+                crate::settings::update(cx, |s| {
+                    for p in &gone {
+                        if let Some(e) = s.recent_removed.iter_mut().find(|(q, _)| q == p) {
+                            e.1 = at;
+                        } else {
+                            s.recent_removed.push((p.clone(), at));
+                        }
+                    }
+                });
+            }));
+        }
         v.push(Item::Separator);
         v.push(Item::Sub { hint: (!full).then(|| "Shift".into()),
             mnemonic: None,

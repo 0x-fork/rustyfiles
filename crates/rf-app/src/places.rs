@@ -163,6 +163,26 @@ fn merge_recent(mut all: Vec<Recent>, limit: usize) -> Vec<Recent> {
     out
 }
 
+/// The places taken off Home's recent items (issue 2360): "Remove from recent items" on a recent item leaves the item off this
+/// list until it is used again, as "Clear" does for everything. Windows' own list of recent items is left alone, so the removal
+/// is kept here as (place, the moment it was taken off in ms) and applied where the list is read. Pure.
+fn recent_without(items: Vec<Recent>, removed: &[(std::path::PathBuf, i64)]) -> Vec<Recent> {
+    if removed.is_empty() {
+        return items;
+    }
+    items.into_iter().filter(|r| !removed.iter().any(|(p, at)| p == &r.target && r.used_ms <= *at)).collect()
+}
+
+/// [`recent_without`], for the Home view, which filters the places' list where it reads it.
+pub(crate) fn recent_without_pub(items: Vec<Recent>, removed: &[(std::path::PathBuf, i64)]) -> Vec<Recent> {
+    recent_without(items, removed)
+}
+
+/// The moment now in ms, as the recent items' times are kept (`ms_of`).
+pub(crate) fn now_ms_pub() -> i64 {
+    ms_of(std::time::SystemTime::now())
+}
+
 /// How far back a download or an arrival still counts as recent.
 const ARRIVAL_DAYS: i64 = 14;
 
@@ -613,8 +633,10 @@ impl Places {
             use futures::StreamExt;
             while rx.next().await.is_some() {
                 let began = std::time::Instant::now();
+                // "Remove from recent items" (issue 2360): read the removals here, on the UI thread, before the background read
+                let removed: Vec<(std::path::PathBuf, i64)> = cx.try_read_global::<crate::settings::Settings, _>(|s, _| s.recent_removed.clone()).unwrap_or_default();
                 let read = cx.background_spawn(async move {
-                    let recent = load_recent(RECENT_SHOWN);
+                    let recent = recent_without(load_recent(RECENT_SHOWN), &removed);
                     rf_win::localized::warm(recent.iter().filter(|r| r.is_dir).flat_map(|r| crate::nav_touch::label_paths(&r.target)));
                     (recent, rf_win::dock::startrecent::recent_tracking_on())
                 });
@@ -677,8 +699,10 @@ impl Places {
             (pinned, user_folders, drives, libraries, network)
         });
         let began = std::time::Instant::now();
+        // "Remove from recent items" (issue 2360): read the removals here, on the UI thread, before the background read
+        let removed: Vec<(std::path::PathBuf, i64)> = cx.try_global::<crate::settings::Settings>().map(|s| s.recent_removed.clone()).unwrap_or_default();
         let extras = cx.background_spawn(async move {
-            let recent = load_recent(RECENT_SHOWN);
+            let recent = recent_without(load_recent(RECENT_SHOWN), &removed);
             // the localized names the jump list and the Home view show for these folders are read here, on this thread: the
             // drawing only looks in the cache (see rf_win::localized::label_if_known)
             rf_win::localized::warm(recent.iter().filter(|r| r.is_dir).flat_map(|r| crate::nav_touch::label_paths(&r.target)));
@@ -829,6 +853,21 @@ mod recent_merge_tests {
         let names: Vec<&str> = m.iter().map(|x| x.target.to_str().unwrap()).collect();
         assert_eq!(names, [r"C:\a.txt", r"C:\dl\b.zip"]);
         assert_eq!(m[0].used_ms, 50, "a place's newest time");
+    }
+
+    /// Issue 2360: an item taken off Home's recent items stays off until it is used again; the others stay.
+    #[test]
+    fn a_removed_item_stays_off_until_it_is_used_again() {
+        let items = vec![r(r"C:\a.txt", 10), r(r"C:\b.txt", 20), r(r"C:\c.txt", 30)];
+        let removed = vec![(PathBuf::from(r"C:\b.txt"), 25)];
+        let kept: Vec<String> = super::recent_without(items.clone(), &removed).into_iter().map(|x| x.target.to_string_lossy().into_owned()).collect();
+        assert_eq!(kept, [r"C:\a.txt", r"C:\c.txt"]);
+        // used again after the removal: it is back
+        let reused = vec![r(r"C:\a.txt", 10), r(r"C:\b.txt", 26), r(r"C:\c.txt", 30)];
+        let kept: Vec<String> = super::recent_without(reused, &removed).into_iter().map(|x| x.target.to_string_lossy().into_owned()).collect();
+        assert_eq!(kept, [r"C:\a.txt", r"C:\b.txt", r"C:\c.txt"]);
+        // nothing removed: the list is as it was
+        assert_eq!(super::recent_without(items, &[]).len(), 3);
     }
 }
 
