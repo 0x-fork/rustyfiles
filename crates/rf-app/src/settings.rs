@@ -1466,6 +1466,8 @@ pub struct Settings {
     /// The dock's logo opens our own Start panel and its search field our own search (on). Off: the old behaviour, the logo sends the
     /// Windows key and the field opens the quick search window.
     pub dock_own_start: bool,
+    /// Optional path to a custom Start button image (PNG, SVG, ICO, JPG, WebP, BMP, GIF). Empty uses the built-in 4-square logo.
+    pub dock_start_icon: String,
     /// The dock's network and volume symbols open our own control centre (on). Off: the old behaviour, they send Win+A (Windows' quick
     /// settings).
     pub dock_own_control_centre: bool,
@@ -2020,6 +2022,7 @@ impl Default for Settings {
             dock_weather_city: String::new(),
             dock_weather_location: false,
             dock_own_start: true,
+            dock_start_icon: String::new(),
             dock_own_control_centre: true,
             dock_volume_preview_sound: false,
             dock_cc_hidden: Vec::new(),
@@ -3565,12 +3568,15 @@ dock_own_notifications = 3
     fn the_dock_settings_round_trip() {
         use super::DockPosition;
         assert_eq!(Settings::default().dock_position, DockPosition::Bottom);
-        let s = Settings { dock_enabled: true, dock_reserve: false, dock_position: DockPosition::Right, dock_weather_city: "Erzincan".into(), ..Default::default() };
+        assert!(Settings::default().dock_start_icon.is_empty());
+        assert!(Settings::parse_lenient("theme = \"dark\"\n").unwrap().dock_start_icon.is_empty());
+        let s = Settings { dock_enabled: true, dock_reserve: false, dock_position: DockPosition::Right, dock_weather_city: "Erzincan".into(), dock_start_icon: "custom-start.png".into(), ..Default::default() };
         let text = toml::to_string_pretty(&s).unwrap();
         let back = Settings::parse_lenient(&text).unwrap();
         assert!(back.dock_enabled);
         assert!(!back.dock_reserve);
         assert_eq!(back.dock_weather_city, "Erzincan");
+        assert_eq!(back.dock_start_icon, "custom-start.png");
         assert_eq!(back.dock_position, DockPosition::Right);
         assert_eq!(back.dock_position.edge(), rf_win::dock::layout::DockEdge::Right);
         assert_eq!(Settings::default().dock_maximized_backdrop, super::DockMaximizedBackdrop::Off);

@@ -3182,4 +3182,6 @@ pub const EN: &[(&str, &str)] = &[
     ("Ayrıca Dock, Başlat ve masaüstü", "Plus the Dock, Start and desktop"),
     ("Explorer hiç başlamaz", "Explorer doesn't start"),
     ("Anahtarlar bir moda uymuyor", "The switches match no mode"),
+    ("Başlat düğmesi simgesi", "Start button icon"),
+    ("Dock'taki Başlat düğmesi için özel bir resim seçin (PNG, SVG, ICO, JPG, WebP). Varsayılan 4 kareli logoya dönmek için sıfırlayın.", "Choose a custom image for the Dock's Start button (PNG, SVG, ICO, JPG, WebP). Reset to return to the default 4-square logo."),
 ];
