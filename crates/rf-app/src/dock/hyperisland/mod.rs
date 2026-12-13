@@ -268,7 +268,7 @@ fn show_full_screen(hwnd: isize, rect: Rect, cx: &mut App) {
 fn hide_full_screen(cx: &mut App) {
     let Some(h) = cx.try_global::<Hyper>() else { return };
     let (hwnd, window) = (h.hwnd, h.window);
-    geo::hide(hwnd);
+    cx.spawn(async move |_| geo::hide(hwnd)).detach();
     let _ = window.update(cx, |v, window, cx| v.on_hidden(window, cx));
     if let Some(h) = hyper_mut(cx) {
         h.shown = false;
@@ -315,7 +315,9 @@ fn hide_now(cx: &mut App) {
     h.hide = None;
     h.mon = None;
     let (hwnd, window) = (h.hwnd, h.window);
-    geo::hide(hwnd);
+    // (a window call from the message loop, never inside an update of the app: hiding moves the window, and GPUI's own handling of
+    // that move borrows the app; made here it found the app borrowed, seen in a try dock's log)
+    cx.spawn(async move |_| geo::hide(hwnd)).detach();
     grow_host::finish_of(Owner::Hyper, cx);
     let _ = window.update(cx, |v, window, cx| v.on_hidden(window, cx));
 }
