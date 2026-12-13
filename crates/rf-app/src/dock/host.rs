@@ -1827,9 +1827,12 @@ fn autohide_decision(tucked: bool, at_edge: bool, near: bool, kept: bool, covere
     (now.duration_since(away_since) >= after).then_some(true)
 }
 
-/// How long auto-hide's slide takes (`Settings::dock_autohide_slide`), and how often its windows move.
+/// How long auto-hide's slide takes (`Settings::dock_autohide_slide`), and how often its windows move when the display's refresh
+/// cannot be waited for (see `slide_tuck`).
 const SLIDE_FOR: Duration = Duration::from_millis(180);
 const SLIDE_FRAME: Duration = Duration::from_millis(15);
+/// A wait for the display's refresh that returns faster than this did not wait for one (as `rf_glass` counts it).
+const INSTANT_FLUSH: Duration = Duration::from_micros(500);
 
 /// Each island window of `dock` with the rectangle it stands at when it is up (device px, from the last layout).
 fn island_windows(dock: &Dock) -> Vec<(isize, Rect)> {
@@ -1909,7 +1912,18 @@ fn slide_tuck(mon: MonId, cx: &mut App) {
     super::gaps::refresh(cx);
     cx.spawn(async move |cx| {
         loop {
-            cx.background_executor().timer(SLIDE_FRAME).await;
+            // One step per refresh of the display (`DwmFlush` on a worker thread): a 15 ms timer, which Windows rounds to its own
+            // 15.6 ms tick, gave at most 64 uneven steps a second, and the slide stuttered on a 120 Hz screen while the magnification
+            // was smooth (cheyckit on Discord, 2026-12-13). The timer stays for when the wait does not wait.
+            let waited = cx.background_spawn(async {
+                let at = Instant::now();
+                rf_win::dock::band_backdrop::wait_vsync();
+                at.elapsed()
+            })
+            .await;
+            if waited < INSTANT_FLUSH {
+                cx.background_executor().timer(SLIDE_FRAME).await;
+            }
             let t = began.elapsed().as_secs_f32() / SLIDE_FOR.as_secs_f32();
             let going = cx.update(|cx| {
                 let Some(dock) = host_mut(cx).and_then(|h| h.dock_mut(mon)) else { return false };
