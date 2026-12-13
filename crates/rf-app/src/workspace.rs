@@ -2842,7 +2842,8 @@ impl Workspace {
                                 cx.stop_propagation();
                             }
                         }))
-                        .child(crate::text_menu::input(&self.filter_input).appearance(false).cleanable(true)),
+                        // (right-to-left text: the selection is drawn where its letters are, as in the rename boxes, issue 2015)
+                        .child(crate::rtl::selection(&self.filter_input, rems(0.875), crate::text_menu::input(&self.filter_input).appearance(false).cleanable(true))),
                 )
                 .into_any_element(),
         )
@@ -4646,9 +4647,10 @@ impl Workspace {
 
         let suggestions = if self.search_mode { self.render_search_history(p, cx) } else { self.render_suggestions(p, cx) };
         let field: AnyElement = if searching {
-            crate::text_menu::input(&self.search).appearance(false).cleanable(true).into_any_element()
+            // (Arabic or Persian typed here: Ctrl+A lit one letter, issue 2015; the rename boxes' way draws the whole selection)
+            crate::rtl::selection(&self.search, rems(0.875), crate::text_menu::input(&self.search).appearance(false).cleanable(true)).into_any_element()
         } else if self.editing_address {
-            crate::text_menu::input(&self.address).appearance(false).into_any_element()
+            crate::rtl::selection(&self.address, rems(0.875), crate::text_menu::input(&self.address).appearance(false)).into_any_element()
         } else {
             self.render_breadcrumb(&loc, p, cx).into_any_element()
         };
@@ -5422,7 +5424,7 @@ impl Workspace {
                     .rounded(theme::RADIUS_SM)
                     .bg(p.hover)
                     .child(Icon::new(L::Search).size(px(14.)).text_color(p.text_secondary))
-                    .child(crate::text_menu::input(&search).appearance(false).cleanable(true)),
+                    .child(crate::rtl::selection(&search, rems(0.875), crate::text_menu::input(&search).appearance(false).cleanable(true))),
             )
             .child(
                 cmd("rb-settings", L::Settings, "Geri Dönüşüm Kutusu ayarları", true)
