@@ -334,7 +334,49 @@ pub mod dialogs {
         Save { filters: &'a [(&'a str, &'a str)], default_name: &'a str },
     }
 
-    pub fn pick(_owner: isize, _title: &str, _kind: Pick<'_>) -> Option<PathBuf> { None }
+    /// The desktop's own chooser: zenity (GTK) or, on KDE, kdialog. Issue 2: as a stub every "Choose a folder" (Ferry's folder
+    /// for received files among them) did nothing on Linux. None when cancelled or when neither program is there.
+    pub fn pick(_owner: isize, title: &str, kind: Pick<'_>) -> Option<PathBuf> {
+        let out = if crate::on_path("zenity") {
+            let mut c = std::process::Command::new("zenity");
+            c.args(["--file-selection", &format!("--title={title}")]);
+            match &kind {
+                Pick::Folder => {
+                    c.arg("--directory");
+                }
+                Pick::File { filters } => {
+                    c.args(zenity_filters(filters));
+                }
+                Pick::Save { filters, default_name } => {
+                    c.args(["--save", "--confirm-overwrite", &format!("--filename={default_name}")]).args(zenity_filters(filters));
+                }
+            }
+            c.output().ok()?
+        } else if crate::on_path("kdialog") {
+            let mut c = std::process::Command::new("kdialog");
+            c.args(["--title", title]);
+            match &kind {
+                Pick::Folder => c.args(["--getexistingdirectory", "."]),
+                Pick::File { .. } => c.args(["--getopenfilename", "."]),
+                Pick::Save { default_name, .. } => c.args(["--getsavefilename", default_name]),
+            };
+            c.output().ok()?
+        } else {
+            log::warn!("pick: neither zenity nor kdialog is installed");
+            return None;
+        };
+        let path = String::from_utf8_lossy(&out.stdout).trim_end_matches(['\r', '\n']).to_string();
+        (out.status.success() && !path.is_empty()).then(|| PathBuf::from(path))
+    }
+    /// Windows' filters ("Pictures", "*.png;*.jpg") as zenity's ("--file-filter=Pictures | *.png *.jpg").
+    fn zenity_filters(filters: &[(&str, &str)]) -> Vec<String> {
+        filters.iter().map(|(name, pattern)| format!("--file-filter={name} | {}", pattern.replace(';', " "))).collect()
+    }
+    #[cfg(test)]
+    #[test]
+    fn filters_are_written_the_zenity_way() {
+        assert_eq!(zenity_filters(&[("Pictures", "*.png;*.jpg")]), vec!["--file-filter=Pictures | *.png *.jpg".to_string()]);
+    }
     pub fn starts_with_windows() -> bool { false }
     pub fn starts_with_windows_as(_name: &str) -> bool { false }
     pub fn set_start_with_windows(_exe: &Path, _on: bool) -> anyhow::Result<()> { Ok(()) }
