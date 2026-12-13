@@ -580,7 +580,7 @@ pub(crate) fn entries() -> Vec<Entry> {
             Middle,
             dock,
             L::Sparkles,
-            t!("HyperIsland"),
+            t!("HyperIsland (deneysel)"),
             Some(t!("Ses, parlaklık, kulaklık, şarj, klavye dili ya da bir USB sürücü değişince orta ada yukarı doğru büyüyüp bunu kısa bir süre gösterir. Tıklayınca ayrıntılar açılır, çift tıklayınca ötekilere geçer.")),
             Control::Switch(|s| s.dock_hyperisland, |s, v| s.dock_hyperisland = v),
         ),

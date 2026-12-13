@@ -2210,7 +2210,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Dock'tan kaldır", "Remove from the dock"),
     ("Pencereyi kapat", "Close window"),
     ("Tüm pencereleri kapat", "Close all windows"),
-    ("HyperIsland", "HyperIsland"),
+    ("HyperIsland (deneysel)", "HyperIsland (experimental)"),
     ("Ses, parlaklık, kulaklık, şarj, klavye dili ya da bir USB sürücü değişince orta ada yukarı doğru büyüyüp bunu kısa bir süre gösterir. Tıklayınca ayrıntılar açılır, çift tıklayınca ötekilere geçer.", "When the volume, the brightness, a headset, the charger, the keyboard language or a USB drive changes, the middle island grows upwards and shows it for a moment. Click it for details; double-click to switch between them."),
     ("Simge üzerinde pencere önizlemesi", "Window previews on icons"),
     ("Dock'taki çalışan bir uygulamanın simgesinde fareyi bir an bekletince, o uygulamanın pencereleri canlı küçük resimlerle üstte görünür: pencereye tıklayınca öne gelir, x pencereyi kapatmasını ister.", "Rest the pointer on a running app's icon in the dock and its windows appear above it as live thumbnails: clicking a window brings it to the front, the x asks it to close."),
