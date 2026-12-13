@@ -1074,7 +1074,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             refreshPane(t)
             return
         }
-        if t.searchSpec == nil { t.search?.cancel(); t.search = nil }
+        if t.searchSpec == nil { t.search?.cancel(); t.search = nil; listFor(t)?.status.searching = false }
         if t.folder == nil, t.error == nil {
             // the folder left is no longer watched for this pane; the new one is once it is listed
             watch()
@@ -1213,6 +1213,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         t.searchHits += fresh
         let count = t.searchHits.count
         if let l = listFor(t) {
+            l.showSearching(!done)
             l.status.performance = done
                 ? String(localized: "Search finished · \(count.formatted()) found")
                 : String(localized: "Searching… \(count.formatted()) found in \(Int(job.foldersSeen()).formatted()) folders")
@@ -1232,6 +1233,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
                     t.folder = f
                     t.searchDone = done
                     self.listFor(t)?.show(f, at: t.url, selecting: t.selection, scrollTo: t.scrollY, archive: nil)
+                    self.listFor(t)?.showSearching(!done)
                 }
             }
         }
@@ -1289,6 +1291,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         for t in tabs.flatMap({ [$0] + ($0.right.map { [$0] } ?? []) }) where isAffected(t) {
             t.search?.cancel()
             t.search = nil
+            listFor(t)?.status.searching = false
             t.url = BrowserTab.homeURL
             t.folder = nil
             t.archive = nil

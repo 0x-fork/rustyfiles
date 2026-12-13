@@ -69,6 +69,15 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     /// A page of the app's own (Settings, Home, Disk usage, HyperDownload) fills the card.
     private var pageShown: Bool { [settingsView as NSView?, homeView, diskView, downloadsView].contains { $0.map { !$0.isHidden } ?? false } }
     private let message = NSTextField(wrappingLabelWithString: "")
+    /// A search with nothing found yet: a turning wheel under "Searching…" in the empty list.
+    private let searchSpinner: NSProgressIndicator = {
+        let p = NSProgressIndicator()
+        p.style = .spinning
+        p.controlSize = .regular
+        p.isIndeterminate = true
+        p.isHidden = true
+        return p
+    }()
     private let display = ItemDisplay()
     private var geometry = ListGeometry()
     /// The glass lens under the selected row when exactly one row is selected; it slides from
@@ -251,7 +260,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         message.textColor = .secondaryLabelColor
         message.isHidden = true
 
-        [commandBar, header, scroll, tileScroll, status, message, previewPane, previewHandle, shelfPane].forEach(card.addSubview)
+        [commandBar, header, scroll, tileScroll, status, message, searchSpinner, previewPane, previewHandle, shelfPane].forEach(card.addSubview)
         for col in millerLeft + [millerNext] {
             col.isHidden = true
             col.icon = { [weak self] item, path in self?.display.icon(item, path: path) ?? NSImage() }
@@ -488,6 +497,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             }
         }
         message.frame = NSRect(x: 40, y: top + 40, width: b.width - 80, height: 80)
+        searchSpinner.frame = NSRect(x: message.frame.midX - 16, y: top + 72, width: 32, height: 32)
         layoutPrivacyButton()
         settingsView?.frame = card.bounds
         homeView?.frame = card.bounds
@@ -901,6 +911,8 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         hideSettings()
         loadColumnData(url)
         message.isHidden = true
+        searchSpinner.stopAnimation(nil)
+        searchSpinner.isHidden = true
         if card.subviews.contains(privacyButton) { privacyButton.isHidden = true }
         header.sortKey = sortKey
         header.ascending = ascending
@@ -984,8 +996,30 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         status.performance = ""
         message.stringValue = String(localized: "Loading…")
         message.isHidden = false
+        searchSpinner.stopAnimation(nil)
+        searchSpinner.isHidden = true
         card.needsLayout = true
         selectionChanged()
+    }
+
+    /// A search is walking the folders (`on`) or has finished: the status bar's arc turns, and while
+    /// nothing is found yet the empty list says "Searching…" with a wheel (or "Nothing found").
+    func showSearching(_ on: Bool) {
+        status.searching = on
+        let empty = (displayedFolder?.count() ?? 0) == 0
+        if on && empty {
+            message.stringValue = String(localized: "Searching…")
+            message.isHidden = false
+            searchSpinner.isHidden = false
+            searchSpinner.startAnimation(nil)
+        } else {
+            searchSpinner.stopAnimation(nil)
+            searchSpinner.isHidden = true
+            if !on, empty, url?.scheme == "rustyfiles", url?.path == "search" {
+                message.stringValue = String(localized: "Nothing found")
+                message.isHidden = false
+            }
+        }
     }
 
     func show(error text: String, at url: URL, needsAccess: Bool) {
@@ -1003,6 +1037,8 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         (millerLeft + [millerNext]).forEach { $0.show(nil, showHidden: showHidden) }
         message.stringValue = text
         message.isHidden = false
+        searchSpinner.stopAnimation(nil)
+        searchSpinner.isHidden = true
         selectionChanged()
     }
 
