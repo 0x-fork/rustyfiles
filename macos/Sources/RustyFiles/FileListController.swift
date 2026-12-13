@@ -2694,6 +2694,16 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             guard let text = event.characters, let c = text.unicodeScalars.first, text.unicodeScalars.count == 1,
                 c.value >= 0x21, !(0xF700...0xF8FF).contains(c.value) else { return false }
             onTypeToFilter?(text)
+        // Type-ahead ("find as you type", issue 2347): in Tiles, Cards and List a letter selects
+        // the next item whose name starts with what was typed, as the Windows list does
+        // (folder_view.rs on_typeahead). The table (Details, Columns) type-selects by itself, so
+        // this is the grid's share only; "Filters this folder" above keeps the letter first.
+        case _ where viewMode.isGrid && mods.subtracting([.shift, .capsLock]).isEmpty && !pageShown:
+            guard let text = event.characters, let c = text.unicodeScalars.first, text.unicodeScalars.count == 1,
+                c.value >= 0x21, !(0xF700...0xF8FF).contains(c.value) else { return false }
+            guard let folder = displayedFolder, let row = folder.typeaheadRow(typed: text, cursor: selectedRows.first.map(UInt32.init)) else { return true }
+            selectRows([Int(row)], scrollToFirst: true)
+            selectionChanged()
         default: return false
         }
         return true
