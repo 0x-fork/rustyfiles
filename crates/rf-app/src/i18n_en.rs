@@ -158,6 +158,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Yeni klasör\tCtrl+Shift+N", "New folder\tCtrl+Shift+N"),
     ("Yapıştır\tCtrl+V", "Paste\tCtrl+V"),
     ("Dosya konumunu aç", "Open file location"),
+    ("Masaüstünde kısayol oluştur", "Create desktop shortcut"),
     ("Yeni sekmede aç", "Open in new tab"),
     ("Yeni sekmede arka planda aç", "Open in new tab in background"),
     ("Kaydırma çubuğu hep görünsün", "Always show the scrollbar"),
