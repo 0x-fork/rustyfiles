@@ -1565,11 +1565,21 @@ fn shell_off(guard: &std::path::Path) {
     }
 }
 
+/// Warning appended to the shell-mode confirmation when `ShellAppRuntime.exe` is missing (Windows 10).
+fn shell_prompt_body(has_runtime: bool) -> String {
+    let mut body = t!("Bir sonraki oturum açışında Explorer başlamaz; masaüstü, görev çubuğu ve Başlat rustyfiles'tan gelir. Deneysel: bazı Windows parçaları (bildirimler, bazı uygulamaların açılışı) eksik kalabilir. Geri dönmek için bu anahtarı kapatıp oturumu yeniden açın; oturum açarken Shift basılı tutmak da o seferlik Explorer'ı açar.").to_string();
+    if !has_runtime {
+        body.push_str("\n\n");
+        body.push_str(t!("Uyarı: Bu Windows sürümünde ShellAppRuntime.exe yok (ör. Windows 10). Explorer olmadan Windows Ayarları, Store / UWP uygulamaları ve bazı Aç / Kaydet pencereleri çalışmaz ya da donabilir; \"Explorer'ın yerine, Dock'la\" modunu kullanmanız önerilir."));
+    }
+    body
+}
+
 /// The shell switch on, asked once more first (it changes what Windows starts at the next sign-in); `then` runs after a "yes".
 fn ask_shell_on(guard: std::path::PathBuf, window: &mut Window, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
     let rx = crate::prompt::pick_rich(
         t!("rustyfiles Windows kabuğu olsun mu?"),
-        t!("Bir sonraki oturum açışında Explorer başlamaz; masaüstü, görev çubuğu ve Başlat rustyfiles'tan gelir. Deneysel: bazı Windows parçaları (bildirimler, bazı uygulamaların açılışı) eksik kalabilir. Geri dönmek için bu anahtarı kapatıp oturumu yeniden açın; oturum açarken Shift basılı tutmak da o seferlik Explorer'ı açar.").to_string(),
+        shell_prompt_body(rf_win::shell_switch::has_shell_app_runtime()),
         None,
         vec![(t!("Evet, aç").into(), crate::prompt::Kind::Primary), (t!("İptal").into(), crate::prompt::Kind::Normal)],
         window,
@@ -7037,5 +7047,13 @@ mod placement_tests {
         assert_eq!(on("look", "Her zaman üstte"), None, "a window setting stays on DirectLook › Pencere");
         assert_eq!(on("look", "Videoları döngüde oynat").as_deref(), Some("LookContent"));
         assert_eq!(on("look", "Önizlenecek uzantılar").as_deref(), Some("LookTypes"));
+    }
+
+    #[test]
+    fn shell_prompt_warns_when_shell_app_runtime_is_missing() {
+        let with_rt = super::shell_prompt_body(true);
+        let without_rt = super::shell_prompt_body(false);
+        assert!(!with_rt.contains("ShellAppRuntime.exe"));
+        assert!(without_rt.contains("ShellAppRuntime.exe"));
     }
 }
