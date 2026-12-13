@@ -1244,6 +1244,10 @@ pub fn main() {
         settings::apply_component_theme(cx);
         settings::prewarm_icon_pack(cx);
         cx.set_global(tags::load());
+        // (the file manager alone tidies the tags: the dock process has its own copy of them, and one writer is enough)
+        if !background::DOCK_PROCESS.load(std::sync::atomic::Ordering::Relaxed) {
+            tags::prune_gone(cx);
+        }
         let ops = cx.new(status_center::Ops::new);
         // the Status Center flyout is its own Acrylic window, opened/closed with `open`
         cx.observe(&ops, |ops, cx| {
