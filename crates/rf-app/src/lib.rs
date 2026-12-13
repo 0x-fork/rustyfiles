@@ -11,6 +11,7 @@ mod convert_ring;
 mod convert_table;
 mod convert_video;
 mod convert_video_helper;
+mod cursor_blur;
 mod convert_documents;
 mod aliases;
 mod app_icon;
@@ -814,6 +815,11 @@ pub fn main() {
         let rest: Vec<String> = std::env::args().skip(2).collect();
         std::process::exit(convert_video_helper::run(&rest));
     }
+    // `--cursor-blur`: the pointer motion blur's helper, nothing else (see cursor_blur): no settings, no logging, a window of its own
+    // that clicks fall through; it reads its settings on stdin and ends with it
+    if cursor_blur::is_arg(std::env::args().nth(1).as_deref()) {
+        std::process::exit(cursor_blur::run());
+    }
     // `--state`: the running rustyfiles' open folders and selection as JSON, when the user has allowed it (issue 690; see state_api)
     if std::env::args().nth(1).as_deref() == Some("--state") {
         std::process::exit(state_api::cli_main());
@@ -1205,6 +1211,10 @@ pub fn main() {
         }
     };
     let promotable_primary = _instance.is_some() && !multi && !bar_preview && !dock && !snip_only;
+    let primary_instance = _instance.is_some() && pick.is_none() && !quick_search && !bar_preview && !dock;
+    // the pointer motion blur's helper belongs to this process while the Dock is off (see cursor_blur); before the settings load,
+    // which starts it. (A test copy beside the real app counts too, so the effect can be tried there.)
+    cursor_blur::MAIN_OWNER.store((primary_instance || multi) && pick.is_none() && !quick_search && !bar_preview && !dock && !snip_only, std::sync::atomic::Ordering::Relaxed);
     let (ipc_tx, ipc_rx) = futures::channel::mpsc::unbounded::<String>();
     // second launches: each comes with the acknowledgement it waits for (the other senders of ipc_tx need none)
     let (launch_tx, launch_rx) = futures::channel::mpsc::unbounded::<(String, rf_win::handover::Ack)>();

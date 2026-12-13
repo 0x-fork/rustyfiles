@@ -1208,6 +1208,21 @@ pub struct Settings {
     /// Freeze the glass of this app's windows while they are not in front: the last picture stays and nothing is captured or drawn for
     /// the window until it is in front again or the pointer is over it (`rf_win::glass::set_freeze_when_behind`). Off by default.
     pub hg_freeze_behind: bool,
+    /// Pointer motion blur: fading copies of the pointer along its path while the mouse moves fast, on every screen and over every
+    /// program, drawn by a helper process (`cursor_blur`; the design: notes/design/2026-12-13-imlec-bulanikligi.md). Off by default.
+    pub cursor_blur: bool,
+    /// Its strength next to the pointer, percent.
+    pub cursor_blur_opacity: u8,
+    /// How many milliseconds of the path it follows.
+    pub cursor_blur_length: u8,
+    /// From what speed on it shows, centimetres a second (nominal: 96 px an inch at 100 % scale).
+    pub cursor_blur_speed: u8,
+    /// While the mouse is very fast the real pointer is swapped for an invisible one, so that only the blur shows (the Windhawk mod's
+    /// way, asked for by the user on 2026-12-13). On with the blur; the blur itself is off by default.
+    pub cursor_blur_hide: bool,
+    /// Shake to find, as on a Mac: the pointer grows while the mouse is shaken (the user, 2026-12-13: "it gets lost sometimes"). Its
+    /// own switch, apart from the blur; drawn by the same helper. Off by default.
+    pub cursor_shake: bool,
     /// UI font family; `None` = Segoe UI Variable / system.
     pub font: Option<String>,
     /// The text size of the file manager's windows, percent of the usual (87, 100 or 112). Issue 89: "For lower resolution screens,
@@ -1974,6 +1989,12 @@ impl Default for Settings {
             hg_saturation: HG_DEFAULT[3],
             hg_surface: HG_DEFAULT[4],
             hg_freeze_behind: false,
+            cursor_blur: false,
+            cursor_blur_opacity: rf_win::cursor_blur::Params::default().opacity,
+            cursor_blur_length: rf_win::cursor_blur::Params::default().length,
+            cursor_blur_speed: rf_win::cursor_blur::Params::default().min_speed,
+            cursor_blur_hide: rf_win::cursor_blur::Params::default().hide,
+            cursor_shake: false,
             font: None,
             text_percent: 100,
             seasonal_decor: false,
@@ -2750,6 +2771,7 @@ impl Settings {
         rf_win::accent::set_override(rf_win::accent::parse_hex(&self.accent_color));
         crate::background::sync_tray(self.run_in_background);
         crate::background::sync_explorer_catch(self.catch_explorer_windows);
+        crate::cursor_blur::sync(self);
         crate::themes::set(&self.theme_folder);
         rf_win::thumb_disk::configure(
             local_data_dir().map(|d| d.join("thumbcache")),

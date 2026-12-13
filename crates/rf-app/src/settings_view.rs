@@ -443,7 +443,7 @@ pub(crate) fn note_as(sub: Sub) {
 /// The old pages that give rows to sub-pages, and to which (in the order a sub-page shows rows from several pages). A page not in
 /// the list gives all its rows to its own sub-page (`nav::from_old`).
 const SOURCES: &[(Page, &[Sub])] = &[
-    (Page::General, &[Sub::GeneralLanguage, Sub::GeneralStartup, Sub::Tabs, Sub::ContextMenu, Sub::TwinPane, Sub::Scrolling, Sub::Shortcuts, Sub::GeneralSeasonal]),
+    (Page::General, &[Sub::GeneralLanguage, Sub::GeneralStartup, Sub::Tabs, Sub::ContextMenu, Sub::TwinPane, Sub::Scrolling, Sub::HyperMouse, Sub::Shortcuts, Sub::GeneralSeasonal]),
     (Page::Files, &[Sub::FilesView, Sub::FilesBehaviour, Sub::FilesDelete, Sub::FilesArchives, Sub::FilesCopy, Sub::FileSearch, Sub::GeneralLanguage, Sub::FilesSizes, Sub::AppearanceSidebar, Sub::Aliases]),
     (Page::Appearance, &[Sub::AppearanceTheme, Sub::AppearanceWindow, Sub::Tabs, Sub::AppearanceBars, Sub::AppearanceSidebar, Sub::FilesView, Sub::FilesPreview, Sub::AppearanceHome]),
     (Page::Advanced, &[Sub::FilesArchives, Sub::GeneralBackup, Sub::GeneralStartup, Sub::GeneralOps, Sub::FilesCopy, Sub::FilesDelete, Sub::Performance, Sub::Integration, Sub::Admin, Sub::ContextMenu, Sub::Diagnostics, Sub::Developer]),
@@ -2210,6 +2210,16 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     part_at(v.len(), Sub::Scrolling);
     v.push(section(p, t!("Kaydırma")));
     v.push(card(p, L::ChevronsUpDown, t!("Akıcı kaydırma"), None, sw("smooth", p, s.smooth_scroll, |s, v| s.smooth_scroll = v)));
+    // HyperMouse: the pointer's motion blur and shake to find, both drawn by the `--cursor-blur` helper (cursor_blur)
+    part_at(v.len(), Sub::HyperMouse);
+    v.push(cursor_blur_card(p, s, cx));
+    v.push(card(
+        p,
+        L::ScanEye,
+        t!("Sallayınca imleci büyüt"),
+        Some(t!("Mac'teki gibi: fareyi hızlıca sağa sola sallayınca imleç büyür, kaybolduğunda kolayca bulunur; durunca eski boyutuna döner.")),
+        sw("cursor-shake", p, s.cursor_shake, |s, v| s.cursor_shake = v),
+    ));
     part_at(v.len(), Sub::Shortcuts);
     v.extend(crate::snip::settings_cards(p, s));
     // the season's decorations (seasonal.rs): the switch is always here; what it says follows the season an update turned on
@@ -2959,6 +2969,122 @@ fn hyperglass_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
     ));
     shell(p)
         .child(card_body(p, L::Sparkles, t!("HyperGlass ayarları").into(), Some(t!("Cam görünümünü ayarlayın. Değişiklikler açık tüm pencerelerde hemen görünür.").into()), Some(reset)))
+        .child(div().h(px(1.)).bg(p.divider))
+        .child(v_flex().py_1().children(rows))
+        .into_any_element()
+}
+
+/// The pointer motion blur's sliders: which setting, its slider id (0..=4 are HyperGlass, 5 and 6 the Dock's), its range.
+#[derive(Clone, Copy)]
+enum BlurKnob {
+    Opacity,
+    Length,
+    Speed,
+}
+
+impl BlurKnob {
+    const ALL: [BlurKnob; 3] = [BlurKnob::Opacity, BlurKnob::Length, BlurKnob::Speed];
+
+    fn id(self) -> usize {
+        7 + self as usize
+    }
+
+    /// The lowest and highest value; the slider's positions are the steps of 1 between them.
+    fn range(self) -> (u8, u8) {
+        match self {
+            BlurKnob::Opacity => (5, 100),
+            BlurKnob::Length => (rf_win::cursor_blur::MIN_LENGTH, rf_win::cursor_blur::MAX_LENGTH),
+            BlurKnob::Speed => (5, 100),
+        }
+    }
+
+    fn get(self, s: &Settings) -> u8 {
+        let (lo, hi) = self.range();
+        match self {
+            BlurKnob::Opacity => s.cursor_blur_opacity,
+            BlurKnob::Length => s.cursor_blur_length,
+            BlurKnob::Speed => s.cursor_blur_speed,
+        }
+        .clamp(lo, hi)
+    }
+
+    fn set(self, s: &mut Settings, v: u8) {
+        match self {
+            BlurKnob::Opacity => s.cursor_blur_opacity = v,
+            BlurKnob::Length => s.cursor_blur_length = v,
+            BlurKnob::Speed => s.cursor_blur_speed = v,
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            BlurKnob::Opacity => t!("Opaklık"),
+            BlurKnob::Length => t!("İz uzunluğu"),
+            BlurKnob::Speed => t!("Başlangıç hızı"),
+        }
+    }
+
+    fn desc(self) -> &'static str {
+        match self {
+            BlurKnob::Opacity => t!("İmlece en yakın kopyanın ne kadar belirgin olacağı."),
+            BlurKnob::Length => t!("İzin imlecin yolunu kaç milisaniye geriden izleyeceği. Uzun iz daha çok bulanık görünür."),
+            BlurKnob::Speed => t!("İzin hangi hızdan sonra başlayacağı, saniyede santimetre. Yavaş harekette iz olmaz."),
+        }
+    }
+
+    fn shown(self, v: u8) -> String {
+        match self {
+            BlurKnob::Opacity => crate::i18n::pct(f32::from(v)),
+            BlurKnob::Length => format!("{v} ms"),
+            BlurKnob::Speed => v.to_string(),
+        }
+    }
+}
+
+/// "Pointer motion blur": the switch, and while it is on its three sliders (see cursor_blur). With the Dock off this process owns the
+/// helper and steps apply at once (the helper gets them on its input and uses them from the next frame). With the Dock on its process
+/// owns the helper and hears of a step when the file is written, 400 ms after the slider rests or when it is let go (`update_live`,
+/// then `dock::control::Keys` makes the dock read the file again).
+fn cursor_blur_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
+    let title = t!("İmleç hareket bulanıklığı");
+    let desc = t!("Fare hızlı hareket ederken imlecin arkasında, kendi resminin soluklaşan kopyalarından bir iz. Bütün ekranlarda ve her programda. Tam ekran oyunlarda ve sunumlarda çizilmez.");
+    let toggle = sw("cursor-blur", p, s.cursor_blur, |s, v| s.cursor_blur = v);
+    if !s.cursor_blur {
+        return card(p, L::MousePointer, title, Some(desc), toggle);
+    }
+    let mut rows: Vec<AnyElement> = Vec::new();
+    for knob in BlurKnob::ALL {
+        let (lo, hi) = knob.range();
+        let value = knob.get(s);
+        let spec = SliderSpec {
+            id: knob.id(),
+            max: hi - lo,
+            big: 10,
+            get: std::rc::Rc::new(move |cx| knob.get(cx.global::<Settings>()) - lo),
+            apply: std::rc::Rc::new(move |pos, cx| {
+                let v = (lo + pos).min(hi);
+                if knob.get(cx.global::<Settings>()) != v {
+                    settings::update_live(cx, move |s| knob.set(s, v));
+                }
+            }),
+            release: Some(std::rc::Rc::new(|cx| settings::update(cx, |_| {}))),
+        };
+        let control = h_flex()
+            .gap_3()
+            .items_center()
+            .child(slider_for(spec, p, value - lo, hg_focus(cx, knob.id()), slider_dragged(cx, knob.id())))
+            .child(div().w(px(40.)).flex_shrink_0().text_right().text_sm().text_color(p.text_secondary).child(knob.shown(value)))
+            .into_any_element();
+        rows.push(sub(p, knob.title(), Some(knob.desc()), control));
+    }
+    rows.push(sub(
+        p,
+        t!("Hızlıyken gerçek imleci gizle"),
+        Some(t!("Fare çok hızlı giderken imleç gizlenir, yalnızca bulanıklık görünür; yavaşlayınca ya da durunca hemen geri gelir.")),
+        sw("cursor-blur-hide", p, s.cursor_blur_hide, |s, v| s.cursor_blur_hide = v),
+    ));
+    shell(p)
+        .child(card_body(p, L::MousePointer, title.into(), Some(desc.into()), Some(toggle)))
         .child(div().h(px(1.)).bg(p.divider))
         .child(v_flex().py_1().children(rows))
         .into_any_element()
