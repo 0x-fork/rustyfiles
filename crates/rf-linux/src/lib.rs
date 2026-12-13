@@ -80,10 +80,14 @@ mod tests {
     }
 
     #[test]
-    fn default_fm_is_noop_stub() {
-        assert!(!default_fm::is_enabled(""));
-        assert!(default_fm::enable("rustyfiles", "").is_err());
-        assert!(default_fm::take_over_folders("rustyfiles", "").is_err());
-        assert!(default_fm::disable("").is_ok());
+    fn default_fm_off_removes_only_our_name() {
+        let ours = "[Default Applications]\ninode/directory=com.rustyfiles.linux.desktop\ntext/plain=nvim.desktop\n";
+        assert_eq!(default_fm::without_us(ours), "[Default Applications]\ntext/plain=nvim.desktop\n");
+        let shared = "[Default Applications]\ninode/directory=com.rustyfiles.linux.desktop;thunar.desktop;\n";
+        assert_eq!(default_fm::without_us(shared), "[Default Applications]\ninode/directory=thunar.desktop;\n");
+        let other = "[Default Applications]\ninode/directory=thunar.desktop\n";
+        assert_eq!(default_fm::without_us(other), other);
+        let entry = default_fm::entry_text("/usr/bin/rustyfiles");
+        assert!(entry.contains("MimeType=inode/directory;") && entry.contains("Exec=\"/usr/bin/rustyfiles\" %U"));
     }
 }
