@@ -928,6 +928,8 @@ pub mod handover {
     }
 
     pub static GATE: Gate = Gate::new();
+    /// For the sockets of programs that never leave half-way (DirectLook, the dock's search): always admits.
+    pub static OPEN: Gate = Gate::new();
 
     /// Whether `RUSTYFILES_TRACE_HANDOVER` is on, as on Windows; the steps then go to the log.
     pub fn tracing() -> bool { std::env::var_os("RUSTYFILES_TRACE_HANDOVER").is_some() }
@@ -953,6 +955,28 @@ pub mod handover {
         Some(l.remove(i).1)
     }
 
+    /// Binds `app`'s socket for `serve_with` to take, taking over one a crash left behind.
+    pub(crate) fn bind(app: &str) {
+        if let Some(l) = listen(app) {
+            LISTENERS.lock().push((app.to_string(), l));
+        }
+    }
+    fn listen(app: &str) -> Option<UnixListener> {
+        let path = socket_path(app);
+        let _ = std::fs::remove_file(&path);
+        let l = UnixListener::bind(&path).map_err(|e| log::warn!("single instance socket {}: {e}", path.display())).ok()?;
+        // only this user may hand folders over (the socket falls back to the shared temp folder without $XDG_RUNTIME_DIR)
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        Some(l)
+    }
+    #[cfg(test)]
+    pub(crate) fn unbind(app: &str) { let _ = std::fs::remove_file(socket_path(app)); }
+    /// Sends one line to `app`: None when nobody listens, else whether it answered "ok".
+    pub(crate) fn send_line(app: &str, message: &str, limit: Duration) -> Option<bool> {
+        send(app, message, &Limits { connect: limit, stall: limit, exit_wait: limit })
+    }
+
     fn socket_path(app: &str) -> PathBuf {
         let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
         dir.join(format!("{app}-{}.sock", unsafe { libc::getuid() }))
@@ -973,7 +997,8 @@ pub mod handover {
 
     pub fn serve(on_message: impl Fn(String, Ack) + Send + Sync + 'static) { serve_with("rustyfiles", &GATE, on_message) }
     pub fn serve_with(app: &str, gate: &'static Gate, on_message: impl Fn(String, Ack) + Send + Sync + 'static) {
-        let Some(listener) = take_listener(app) else { return };
+        // (a program that took no socket in `acquire_in`, such as the dock's search, makes it here)
+        let Some(listener) = take_listener(app).or_else(|| listen(app)) else { return };
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let _ = stream.set_read_timeout(Some(LIMITS.connect));
@@ -1012,7 +1037,6 @@ pub mod handover {
     pub fn acquire(message: &str) -> Role { acquire_in("rustyfiles", message, &LIMITS) }
     pub fn send_followup(message: &str) -> bool { send("rustyfiles", message, &LIMITS).unwrap_or(false) }
     pub fn acquire_in(app: &str, message: &str, lim: &Limits) -> Role {
-        let path = socket_path(app);
         // A "no" is asked again for a moment: the running one may be between two states (a window closing, one being made). Going on
         // at once made a second rustyfiles with a window of its own, which then lived on in the background (issue 2).
         let mut answer = send(app, message, lim);
@@ -1037,16 +1061,7 @@ pub mod handover {
             None => trace("second: nobody answered, this one is the first"),
         }
         // nobody answered: a socket left by a crash is taken over
-        let _ = std::fs::remove_file(&path);
-        match UnixListener::bind(&path) {
-            Ok(l) => {
-                // only this user may hand folders over (the socket falls back to the shared temp folder without $XDG_RUNTIME_DIR)
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-                LISTENERS.lock().push((app.to_string(), l))
-            }
-            Err(e) => log::warn!("single instance socket {}: {e}", path.display()),
-        }
+        bind(app);
         Role::Primary(InstanceGuard)
     }
 
@@ -1795,6 +1810,8 @@ pub mod shell {
 }
 
 pub mod single_instance {
+    use std::time::Duration;
+
     pub enum Role {
         Primary(InstanceGuard),
         Forwarded,
@@ -1809,10 +1826,52 @@ pub mod single_instance {
     pub fn is_announced(_what: &str) -> bool { false }
     pub fn wait_until_gone(_what: &str) -> bool { true }
     pub fn acquire(_message: &str) -> Role { Role::Primary(InstanceGuard) }
-    pub fn acquire_app(_app: &str, _message: &str) -> Role { Role::Primary(InstanceGuard) }
-    pub fn send_to(_app: &str, _message: &str) -> bool { false }
-    pub fn serve(_on_message: impl Fn(String) + Send + Sync + 'static) {}
-    pub fn serve_app(_app: &str, _on_message: impl Fn(String) + Send + Sync + 'static) {}
+
+    // The other programs (DirectLook, the dock's search) talk over the same kind of socket as the file manager's own launches
+    // (`handover`): one per program and user in $XDG_RUNTIME_DIR, a line over and "ok" back. Issue 2: as stubs, Space in rustyfiles
+    // never reached DirectLook, and a second DirectLook started for every file.
+
+    /// The first copy of `app` takes its socket; a later one hands `message` to it and is told to end.
+    pub fn acquire_app(app: &str, message: &str) -> Role {
+        match crate::handover::send_line(app, message, Duration::from_secs(2)) {
+            Some(true) => Role::Forwarded,
+            _ => {
+                crate::handover::bind(app);
+                Role::Primary(InstanceGuard)
+            }
+        }
+    }
+    /// Whether a running `app` took the line.
+    pub fn send_to(app: &str, message: &str) -> bool { crate::handover::send_line(app, message, Duration::from_secs(2)) == Some(true) }
+    pub fn serve(on_message: impl Fn(String) + Send + Sync + 'static) { serve_app(&instance_name(), on_message) }
+    /// Every line that comes to `app`'s socket, on a thread of its own; the socket is made here when `acquire_app` did not.
+    pub fn serve_app(app: &str, on_message: impl Fn(String) + Send + Sync + 'static) {
+        crate::handover::serve_with(app, &crate::handover::OPEN, move |m, ack| {
+            on_message(m);
+            ack.done();
+        });
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_line_reaches_the_program_that_serves_it() {
+            let app = format!("rf-test-look-{}", std::process::id());
+            assert!(!send_to(&app, "x"), "nobody serves it yet");
+            assert!(matches!(acquire_app(&app, "first"), Role::Primary(_)));
+            let (tx, rx) = std::sync::mpsc::channel();
+            serve_app(&app, move |m| {
+                let _ = tx.send(m);
+            });
+            assert!(send_to(&app, "hello"));
+            assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), "hello");
+            assert!(matches!(acquire_app(&app, "second"), Role::Forwarded));
+            assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), "second");
+            crate::handover::unbind(&app);
+        }
+    }
 }
 
 pub mod sta {
