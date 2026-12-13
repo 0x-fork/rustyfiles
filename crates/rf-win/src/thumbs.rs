@@ -19,6 +19,7 @@ use windows::Win32::UI::Shell::{
 use windows::core::PCWSTR;
 
 use crate::shell::ensure_com;
+use crate::thumb_limit;
 use crate::wide::wide;
 
 /// Straight-alpha BGRA, top-down rows.
@@ -226,6 +227,25 @@ pub fn get_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
         }
     }
     keep_gdiplus_alive();
+    // A provider that never answers must not hold a worker for good (issue 2193): the shell call is made on a thread of its own,
+    // with a time limit, and a root that gave two calls that never came back is left alone (see `thumb_limit`).
+    match kind {
+        Kind::Icon => shell_image(path, size, kind),
+        Kind::Thumbnail | Kind::ThumbnailOnly => {
+            let p = path.to_path_buf();
+            match thumb_limit::run(path, move || shell_image(&p, size, kind)) {
+                Ok(answer) => answer,
+                Err(why) => {
+                    log::warn!("thumbnail: the shell gave no answer for {} ({why:?})", path.display());
+                    Err(anyhow::anyhow!("the shell thumbnail did not answer: {why:?}"))
+                }
+            }
+        }
+    }
+}
+
+/// The shell's picture for `path`: blocking, so only from a worker thread (see [`get_image`]).
+fn shell_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
     ensure_com();
     let w = wide(path);
     let factory: IShellItemImageFactory = unsafe { SHCreateItemFromParsingName(PCWSTR(w.as_ptr()), None)? };
@@ -347,6 +367,12 @@ fn fit_to(b: Bgra, size: u32) -> Bgra {
 /// The file's own picture only (a song's cover art, a video's frame), never its type's icon: `None` when it has none. Blocking.
 pub fn picture_only(path: &Path, size: u32) -> Option<Bgra> {
     keep_gdiplus_alive();
+    // (a provider that never answers must not hold the preview's lane for good either: as in `get_image`)
+    let p = path.to_path_buf();
+    thumb_limit::run(path, move || picture_only_shell(&p, size)).ok().flatten()
+}
+
+fn picture_only_shell(path: &Path, size: u32) -> Option<Bgra> {
     ensure_com();
     let w = wide(path);
     let factory: IShellItemImageFactory = unsafe { SHCreateItemFromParsingName(PCWSTR(w.as_ptr()), None) }.ok()?;
