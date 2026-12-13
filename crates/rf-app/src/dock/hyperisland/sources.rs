@@ -17,6 +17,7 @@ use gpui_kit::*;
 use rf_win::dock::hyperisland::Activity;
 use rf_win::sysstatus::bluetooth::Device;
 use rf_win::sysstatus::power::BatterySnapshot;
+use rf_win::sysstatus::media::{self, MediaSession, Transport};
 use rf_win::sysstatus::{Subscription, audio, bluetooth, hyperwatch, power};
 
 use super::Event;
@@ -54,6 +55,18 @@ pub fn brightness_changed(before: Option<u32>, now: u32) -> bool {
     before.is_some_and(|b| b != now)
 }
 
+/// What a music session's change is news of: a new track (title or artist changed) always; pause or play only when the user pressed
+/// a media key a moment before (a program pausing by itself, a call starting, is not shown). The first reading is not news. Pure.
+pub fn music_alert(before: Option<&(String, String, bool)>, now: &MediaSession, user_key: bool) -> Option<Activity> {
+    let b = before?;
+    if now.title.is_empty() {
+        return None;
+    }
+    let new_track = b.0 != now.title || b.1 != now.artist;
+    let toggled = b.2 != now.playing && user_key;
+    (new_track || toggled).then(|| Activity::Music { title: now.title.clone(), artist: now.artist.clone(), app: now.app.clone(), playing: now.playing })
+}
+
 /// The low battery levels announced once each while the battery runs down (design, "My calls").
 pub const LOW_AT: [u8; 2] = [20, 10];
 
@@ -86,7 +99,15 @@ pub struct Sources {
     _watch: Subscription,
     _power: Subscription,
     _bluetooth: Subscription,
+    media: media::Media,
     _pump: Task<()>,
+}
+
+impl Sources {
+    /// Previous, play / pause or next, from the expanded music form.
+    pub fn transport(&self, t: Transport) {
+        self.media.transport(t);
+    }
 }
 
 /// News from the Dock's islands (the keyboard language, a safe eject); nothing happens while HyperIsland is off.
@@ -132,6 +153,16 @@ pub fn start(cx: &mut App) -> Sources {
         }
         *prev = Some(snap.devices.clone());
     });
+    let media_tx = tx.clone();
+    let last_track = std::sync::Mutex::new(None::<(String, String, bool)>);
+    let media_watch = media::subscribe(move |snap| {
+        let Some(now) = snap.session.as_ref() else { return };
+        let mut prev = last_track.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(a) = music_alert(prev.as_ref(), now, user_caused(last_user(), clock_ms())) {
+            let _ = media_tx.unbounded_send(Event::Push(a));
+        }
+        *prev = Some((now.title.clone(), now.artist.clone(), now.playing));
+    });
     let watch_tx = tx;
     // (Windows sends the panel's brightness once when the watch registers, and again with the same value at times: only a real change
     // is news)
@@ -152,12 +183,27 @@ pub fn start(cx: &mut App) -> Sources {
             cx.update(|cx| super::apply(event, cx));
         }
     });
-    Sources { _audio: audio_sub, _watch: watch, _power: power_sub, _bluetooth: bt_sub, _pump: pump }
+    Sources { _audio: audio_sub, _watch: watch, _power: power_sub, _bluetooth: bt_sub, media: media_watch, _pump: pump }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{brightness_changed, headset_connected, power_alert, user_caused};
+    use super::{brightness_changed, headset_connected, music_alert, power_alert, user_caused};
+    use rf_win::sysstatus::media::MediaSession;
+
+    fn track(title: &str, artist: &str, playing: bool) -> MediaSession {
+        MediaSession { app: "Spotify".into(), title: title.into(), artist: artist.into(), playing, can_previous: true, can_next: true, can_toggle: true, artwork: None }
+    }
+
+    #[test]
+    fn a_new_track_is_news_and_a_pause_only_after_a_key() {
+        let was = ("Song".to_string(), "Band".to_string(), true);
+        assert!(matches!(music_alert(Some(&was), &track("Next", "Band", true), false), Some(Activity::Music { .. })), "a new track");
+        assert_eq!(music_alert(Some(&was), &track("Song", "Band", false), false), None, "paused by the program itself");
+        assert!(music_alert(Some(&was), &track("Song", "Band", false), true).is_some(), "paused with the media key");
+        assert_eq!(music_alert(None, &track("Song", "Band", true), true), None, "the first reading");
+        assert_eq!(music_alert(Some(&was), &track("", "", true), true), None, "nothing playing");
+    }
 
     #[test]
     fn only_a_real_brightness_change_is_news() {

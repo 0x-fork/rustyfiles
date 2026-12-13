@@ -108,6 +108,13 @@ fn stop(cx: &mut App) {
     log::info!("hyperisland: stopped");
 }
 
+/// Previous, play / pause or next (the expanded music form).
+pub(crate) fn transport(t: rf_win::sysstatus::media::Transport, cx: &App) {
+    if let Some(s) = cx.try_global::<Hyper>().and_then(|h| h._sources.as_ref()) {
+        s.transport(t);
+    }
+}
+
 /// Whether a double click on the middle island's empty glass goes to HyperIsland: it has something, shown or closed by the user.
 pub(crate) fn takes_double_click(cx: &App) -> bool {
     cx.try_global::<Hyper>().is_some_and(|h| h.model.has_live())
@@ -207,6 +214,11 @@ fn refresh(cx: &mut App) {
             geo::show_at(hwnd, grown);
             if let Some(after) = cx.update(|cx| grow_host::after_move_of(Slot::Hyper, cx)) {
                 after();
+            }
+            // (placing the window puts it on top of the topmost windows again: the middle island goes back above it, or its icons
+            // disappeared under the grown glass)
+            if let Some(island) = cx.update(|cx| grow_host::island_to_raise_of(Slot::Hyper, cx)) {
+                rf_win::dock::island::raise(island);
             }
         })
         .detach();

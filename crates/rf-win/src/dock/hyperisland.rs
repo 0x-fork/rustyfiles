@@ -24,6 +24,9 @@ pub enum Activity {
     Language { code: String },
     /// A drive may be pulled out now.
     SafeToRemove { letter: char, label: String },
+    /// The music changed: a new track, or it was paused or played again (any program with a Windows media session: Spotify, a
+    /// browser, the Media Player).
+    Music { title: String, artist: String, app: String, playing: bool },
 }
 
 /// The kind of an activity: one of each kind is kept.
@@ -35,6 +38,7 @@ pub enum Kind {
     Power,
     Language,
     SafeToRemove,
+    Music,
 }
 
 impl Activity {
@@ -46,6 +50,7 @@ impl Activity {
             Activity::Power { .. } => Kind::Power,
             Activity::Language { .. } => Kind::Language,
             Activity::SafeToRemove { .. } => Kind::SafeToRemove,
+            Activity::Music { .. } => Kind::Music,
         }
     }
 }
@@ -54,7 +59,7 @@ impl Activity {
 pub fn duration_ms(kind: Kind) -> u64 {
     match kind {
         Kind::Volume | Kind::Brightness => 1500,
-        Kind::Headset | Kind::Power | Kind::Language | Kind::SafeToRemove => 3000,
+        Kind::Headset | Kind::Power | Kind::Language | Kind::SafeToRemove | Kind::Music => 3000,
     }
 }
 
@@ -212,6 +217,7 @@ pub fn compact_width(kind: Kind) -> f32 {
         Kind::Volume | Kind::Brightness => 220.0,
         Kind::Language => 120.0,
         Kind::Headset | Kind::Power | Kind::SafeToRemove => 260.0,
+        Kind::Music => 320.0,
     }
 }
 
@@ -220,6 +226,7 @@ pub fn expanded_height(kind: Kind) -> f32 {
     match kind {
         Kind::Volume | Kind::Brightness => 96.0,
         Kind::Headset | Kind::Power | Kind::Language | Kind::SafeToRemove => 120.0,
+        Kind::Music => 128.0,
     }
 }
 
@@ -336,6 +343,16 @@ mod tests {
         assert_eq!(target_monitor(Some(Rect::new(100, 100, 900, 700)), &[a, b], a), a);
         assert_eq!(target_monitor(None, &[a, b], a), a);
         assert_eq!(target_monitor(Some(Rect::new(9000, 0, 9100, 100)), &[a, b], a), a, "off every monitor: the primary");
+    }
+
+    #[test]
+    fn a_new_track_shows_for_three_seconds() {
+        let mut i = Island::new();
+        i.push(Activity::Music { title: "Song".into(), artist: "Band".into(), app: "Spotify".into(), playing: true }, 0);
+        assert_eq!(i.compact().map(Activity::kind), Some(Kind::Music));
+        assert!(!i.tick(2999));
+        assert!(i.tick(3000));
+        assert_eq!(compact_width(Kind::Music), 320.0);
     }
 
     #[test]
