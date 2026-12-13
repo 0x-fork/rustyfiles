@@ -422,6 +422,15 @@ enum Row {
     Item(usize),
 }
 
+/// Folded groups keep their count but have no item rows. Never select the next group's files (issue 2353).
+fn group_span(rows: &[Row], label: &str) -> Option<(usize, usize)> {
+    let header = rows.iter().position(|row| matches!(row, Row::Header(name, _) if name.as_ref() == label))?;
+    match &rows[header..] {
+        [Row::Header(_, count), Row::Item(first), ..] if *count > 0 => Some((*first, first + count - 1)),
+        _ => None,
+    }
+}
+
 /// A name's group under Group by › Name: its first letter as a capital. "i" is "İ" only in Turkish, where "ı" is "I" (issue 1372:
 /// "india.vhdx" went under "İ" in every language). Pure.
 fn name_initial(c: char, turkish: bool) -> String {
@@ -3813,7 +3822,30 @@ impl FolderView {
         cx.notify();
     }
 
-    /// A click on a group's header: the group folds away, or comes back.
+    fn select_group(&mut self, label: &str, cx: &mut Context<Self>) {
+        if self.collapsed.remove(label) {
+            self.rebuild_visible();
+        }
+        if let Some((first, last)) = group_span(&self.rows, label) {
+            self.cursor = Some(select_between(&mut self.selected, &self.visible, first, last));
+            self.anchor = Some(first);
+            self.focus_walk = false;
+        }
+        cx.notify();
+    }
+
+    fn group_arrow(&self, label: &SharedString, cx: &mut Context<Self>) -> Stateful<Div> {
+        let folded = self.collapsed.contains(label.as_ref());
+        let key = label.clone();
+        div().id("fold-group")
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.toggle_group(key.as_ref(), cx);
+            }))
+            .child(Icon::new(if folded { L::ChevronRight } else { L::ChevronDown }).size(px(12.)))
+    }
+
+    /// Only the arrow folds the group (issue 2353).
     fn toggle_group(&mut self, label: &str, cx: &mut Context<Self>) {
         if !self.collapsed.remove(label) {
             self.collapsed.insert(label.to_string());
@@ -5040,9 +5072,8 @@ impl FolderView {
         }
     }
 
-    /// A group's header line of the grouped Grid (and of Photos), `height` high; a click folds the group away or brings it back.
+    /// A group's header line of the grouped Grid (and of Photos), `height` high.
     fn grid_header(&self, label: &SharedString, n: usize, row: usize, height: Pixels, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        let folded = self.collapsed.contains(label.as_ref());
         let key = label.to_string();
         let p = *p;
         h_flex()
@@ -5059,8 +5090,8 @@ impl FolderView {
             .cursor_pointer()
             .hover(|s| s.text_color(p.text))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_group(&key, cx)))
-            .child(Icon::new(if folded { L::ChevronRight } else { L::ChevronDown }).size(px(12.)))
+            .on_click(cx.listener(move |this, _, _, cx| this.select_group(&key, cx)))
+            .child(self.group_arrow(label, cx))
             .child(crate::i18n::td(label))
             .child(div().text_color(p.text_tertiary).child(format!("{n}")))
             .child(div().flex_1().mb(px(6.)).h(px(1.)).bg(p.divider))
@@ -8278,7 +8309,6 @@ impl FolderView {
                 match self.rows.get(r).cloned() {
                     Some(Row::Item(vi)) => vi,
                     Some(Row::Header(label, n)) => {
-                        let folded = self.collapsed.contains(label.as_ref());
                         let key = label.to_string();
                         out.push(
                             h_flex()
@@ -8295,8 +8325,8 @@ impl FolderView {
                                 .cursor_pointer()
                                 .hover(|s| s.text_color(p.text))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(cx.listener(move |this, _, _, cx| this.toggle_group(&key, cx)))
-                                .child(Icon::new(if folded { L::ChevronRight } else { L::ChevronDown }).size(px(12.)))
+                                .on_click(cx.listener(move |this, _, _, cx| this.select_group(&key, cx)))
+                                .child(self.group_arrow(&label, cx))
                                 .child(crate::i18n::td(&label))
                                 .child(div().text_color(p.text_tertiary).child(format!("{n}")))
                                 .child(div().flex_1().h(px(1.)).bg(p.divider))
@@ -11973,6 +12003,19 @@ mod grid_units_tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn a_group_heading_selects_only_its_visible_files() {
+        let mut r = rows(&[("Today", 2)]);
+        r.push(Row::Header("Folded".to_string().into(), 5));
+        r.extend([Row::Header("Yesterday".to_string().into(), 2), Row::Item(2), Row::Item(3)]);
+        r.extend([Row::Header("Earlier".to_string().into(), 1), Row::Item(4)]);
+        assert_eq!(super::group_span(&r, "Today"), Some((0, 1)));
+        assert_eq!(super::group_span(&r, "Folded"), None);
+        assert_eq!(super::group_span(&r, "Yesterday"), Some((2, 3)));
+        assert_eq!(super::group_span(&r, "Earlier"), Some((4, 4)));
+        assert_eq!(super::group_span(&r, "Missing"), None);
     }
 
     #[test]
