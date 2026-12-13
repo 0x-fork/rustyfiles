@@ -314,11 +314,18 @@ impl Plan {
     fn resolve(&mut self, answers: &[Resolve]) {
         let conflicts = std::mem::take(&mut self.conflicts);
         for ((c, mut job), r) in conflicts.into_iter().zip(answers.iter().cloned()) {
-            let r = if r == Resolve::Replace && c.mismatched() { Resolve::KeepBoth } else { r };
+            let mut r = if r == Resolve::Replace && c.mismatched() { Resolve::KeepBoth } else { r };
+            // Two sources of one name into one destination (issue 2190): the first "replace"
+            // takes the name; a second would write over it, and a move would then delete both
+            // sources leaving one file. It is kept beside it, as "keep both" does.
+            if r == Resolve::Replace && self.taken.contains(&key(&job.dst)) {
+                r = Resolve::KeepBoth;
+            }
             match r {
                 Resolve::Skip => {}
                 Resolve::Replace => {
                     job.replace = true;
+                    self.taken.insert(key(&job.dst));
                     self.undo.push((job.src.clone(), job.dst.clone()));
                     self.jobs.push(job);
                 }
@@ -1770,6 +1777,48 @@ mod tests {
         assert_eq!(std::fs::read(dst.join("a.txt")).unwrap(), b"eski a");
         assert_eq!(std::fs::read(dst.join("a (2).txt")).unwrap(), b"kaynaktaki a (2)");
         assert_eq!(std::fs::read(dst.join("a (3).txt")).unwrap(), b"yeni a");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Issue 2190: two sources with one name into a folder that already has it. "Replace" to
+    /// both must not plan two writes onto one destination (the second would overwrite the first).
+    #[test]
+    fn two_sources_of_one_name_are_not_planned_onto_one_destination() {
+        let base = base("twonames-plan");
+        let (a, b, dst) = (base.join("a"), base.join("b"), base.join("hedef"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(a.join("rapor.txt"), b"birinci").unwrap();
+        std::fs::write(b.join("rapor.txt"), b"ikinci").unwrap();
+        std::fs::write(dst.join("rapor.txt"), b"eski").unwrap();
+        let mut p = plan(&[a.join("rapor.txt"), b.join("rapor.txt")], &dst, false);
+        let n = p.conflicts.len();
+        assert_eq!(n, 2, "both sources clash with the file there");
+        p.resolve(&vec![Resolve::Replace; n]);
+        let mut dsts: Vec<PathBuf> = p.jobs.iter().map(|j| j.dst.clone()).collect();
+        dsts.sort();
+        dsts.dedup();
+        assert_eq!(dsts.len(), 2, "one destination per source: {:?}", p.jobs.iter().map(|j| &j.dst).collect::<Vec<_>>());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Issue 2190: on a move, "Replace" twice used to leave one file and delete both sources.
+    #[test]
+    fn a_move_replacing_two_sources_of_one_name_keeps_both() {
+        let base = base("twonames-move");
+        let (a, b, dst) = (base.join("a"), base.join("b"), base.join("hedef"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        let (x, y) = (a.join("rapor.txt"), b.join("rapor.txt"));
+        std::fs::write(&x, b"birinci").unwrap();
+        std::fs::write(&y, b"ikinci").unwrap();
+        std::fs::write(dst.join("rapor.txt"), b"eski").unwrap();
+        assert!(transfer(Transfer::Move, &[x.clone(), y.clone()], &dst, Arc::new(answering(Resolve::Replace))).unwrap());
+        assert!(!x.exists() && !y.exists(), "both sources moved");
+        assert_eq!(std::fs::read(dst.join("rapor.txt")).unwrap(), b"birinci");
+        assert_eq!(std::fs::read(dst.join("rapor (2).txt")).unwrap(), b"ikinci");
         let _ = std::fs::remove_dir_all(&base);
     }
 
