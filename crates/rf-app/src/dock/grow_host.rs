@@ -208,6 +208,16 @@ fn hyper_hooks(cx: &App) -> Option<HyperHooks> {
     cx.try_global::<HyperHooksGlobal>().and_then(|h| h.0)
 }
 
+/// Where the owner's content stands in the grown glass (screen device px). A panel: lined up with its island's anchored corner, or
+/// as wide as the glass when that is only a little wider (`grow_panels::content_rect_in`). HyperIsland: always the glass's whole
+/// width, so that its content is centred over the middle island (lined up with a corner, it leaned to the left).
+fn content_of(owner: Owner, grown: Rect, panel: Rect, corner: Corner) -> Rect {
+    match owner {
+        Owner::Hyper => Rect::from_xywh(grown.left, panel.top, grown.width(), panel.height()),
+        Owner::Panel(id) => grow_panels::content_rect_in(grown, panel, corner, id != super::panel::OVERFLOW),
+    }
+}
+
 /// The owner's window is placed again (a change of size has come to rest).
 fn place_again(owner: Owner, cx: &mut App) {
     match owner {
@@ -472,7 +482,7 @@ pub fn prepare(p: Prep, cx: &mut App) -> Option<Rect> {
     let grown = spec.grown;
     let extra = grown.bottom - p.panel.bottom;
     // (the Start panel is as wide as its glass; a narrow panel of the right island is lined up with the island's right edge in a glass as wide as the island)
-    let content = grow_panels::content_rect_in(grown, p.panel, Corner::from(p.side), p.owner != Owner::Panel(super::panel::OVERFLOW));
+    let content = content_of(p.owner, grown, p.panel, Corner::from(p.side));
     let mon = host::active(cx);
     // (the pinned apps that are not running stand at the left island's right end: the field stops before them, so they stay usable)
     let pins_room = host::left_island_on(mon, cx).map_or(0.0, |l| super::left::pins_extra(l.read(cx).pins()));
@@ -1106,6 +1116,18 @@ mod tests {
 
     /// The middle island grows only for HyperIsland (its row, the app icons, stays as the bottom row), whatever the panels' own growth
     /// setting says: HyperIsland has a switch of its own.
+    /// HyperIsland's content stands in the whole width of the grown glass, so that it is centred over the middle island (a panel's
+    /// is lined up with its island's anchored corner, as before).
+    #[test]
+    fn hyperislands_content_is_the_whole_width_of_the_glass() {
+        use super::content_of;
+        let grown = Rect::new(800, 1300, 1600, 1430);
+        let panel = Rect::new(1040, 1300, 1360, 1336);
+        assert_eq!(content_of(Owner::Hyper, grown, panel, Corner::BottomLeft), Rect::new(800, 1300, 1600, 1336));
+        let p = content_of(Owner::Panel(PanelId("control-centre")), grown, panel, Corner::BottomLeft);
+        assert_eq!(p, rf_win::dock::grow_panels::content_rect_in(grown, panel, Corner::BottomLeft, true));
+    }
+
     #[test]
     fn the_middle_island_grows_only_for_hyperisland() {
         use super::stays_for;
