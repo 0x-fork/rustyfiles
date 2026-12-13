@@ -15,7 +15,9 @@ use futures::channel::mpsc::{UnboundedSender, unbounded};
 use futures::StreamExt as _;
 use gpui_kit::*;
 use rf_win::dock::hyperisland::Activity;
-use rf_win::sysstatus::{Subscription, audio, hyperwatch};
+use rf_win::sysstatus::bluetooth::Device;
+use rf_win::sysstatus::power::BatterySnapshot;
+use rf_win::sysstatus::{Subscription, audio, bluetooth, hyperwatch, power};
 
 use super::Event;
 
@@ -47,11 +49,44 @@ fn last_user() -> Option<u64> {
     }
 }
 
+/// The low battery levels announced once each while the battery runs down (design, "My calls").
+pub const LOW_AT: [u8; 2] = [20, 10];
+
+/// The audio devices (headsets, speakers) that are connected in `now` and were not in `before`: each is announced once. Pure.
+pub fn headset_connected(before: &[Device], now: &[Device]) -> Vec<Device> {
+    let same = |a: &Device, b: &Device| match (&a.address, &b.address) {
+        (Some(x), Some(y)) => x == y,
+        _ => a.name == b.name,
+    };
+    now.iter().filter(|d| d.connected && d.audio && !before.iter().any(|b| b.connected && same(b, d))).cloned().collect()
+}
+
+/// What changed in the battery: the charger plugged in or pulled out, or the level running down past one of [`LOW_AT`] while on the
+/// battery. `None` for the first reading (the state at the start is not news) and on a machine without a battery. Pure.
+pub fn power_alert(before: Option<BatterySnapshot>, now: BatterySnapshot) -> Option<Activity> {
+    let b = before?;
+    if !now.present || !b.present {
+        return None;
+    }
+    if b.on_ac != now.on_ac {
+        return Some(Activity::Power { plugged: now.on_ac, percent: now.percent, low: false });
+    }
+    let (Some(was), Some(is)) = (b.percent, now.percent) else { return None };
+    (!now.on_ac && LOW_AT.iter().any(|&at| was > at && is <= at)).then_some(Activity::Power { plugged: false, percent: Some(is), low: true })
+}
+
 /// The subscriptions; dropping them stops every source.
 pub struct Sources {
     _audio: Subscription,
     _watch: Subscription,
+    _power: Subscription,
+    _bluetooth: Subscription,
     _pump: Task<()>,
+}
+
+/// News from the Dock's islands (the keyboard language, a safe eject); nothing happens while HyperIsland is off.
+pub fn push(a: Activity, cx: &mut App) {
+    super::apply(Event::Push(a), cx);
 }
 
 /// Starts the sources; their news reaches `super::apply` on the Dock's thread.
@@ -72,6 +107,26 @@ pub fn start(cx: &mut App) -> Sources {
             let _ = audio_tx.unbounded_send(Event::Push(Activity::Volume { level: snap.volume, muted: snap.muted }));
         }
     });
+    let power_tx = tx.clone();
+    let last_power = std::sync::Mutex::new(None::<BatterySnapshot>);
+    let power_sub = power::subscribe(move |now| {
+        let mut prev = last_power.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(a) = power_alert(*prev, now) {
+            let _ = power_tx.unbounded_send(Event::Push(a));
+        }
+        *prev = Some(now);
+    });
+    let bt_tx = tx.clone();
+    let last_devices = std::sync::Mutex::new(None::<Vec<Device>>);
+    let bt_sub = bluetooth::subscribe(move |snap| {
+        let mut prev = last_devices.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(before) = prev.as_ref() {
+            for d in headset_connected(before, &snap.devices) {
+                let _ = bt_tx.unbounded_send(Event::Push(Activity::Headset { name: d.name, battery: d.battery }));
+            }
+        }
+        *prev = Some(snap.devices.clone());
+    });
     let watch_tx = tx;
     let watch = hyperwatch::start(move |signal| match signal {
         hyperwatch::Signal::UserKey => note_user_change(),
@@ -85,12 +140,47 @@ pub fn start(cx: &mut App) -> Sources {
             cx.update(|cx| super::apply(event, cx));
         }
     });
-    Sources { _audio: audio_sub, _watch: watch, _pump: pump }
+    Sources { _audio: audio_sub, _watch: watch, _power: power_sub, _bluetooth: bt_sub, _pump: pump }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::user_caused;
+    use super::{headset_connected, power_alert, user_caused};
+    use rf_win::dock::hyperisland::Activity;
+    use rf_win::sysstatus::bluetooth::Device;
+    use rf_win::sysstatus::power::from_status;
+
+    fn dev(name: &str, connected: bool, audio: bool) -> Device {
+        Device { name: name.into(), connected, audio, address: Some(format!("{:0>12}", name.len())), ..Default::default() }
+    }
+
+    #[test]
+    fn a_headset_that_connects_is_announced_once() {
+        let mouse = dev("Mouse", true, false);
+        let before = vec![mouse.clone(), dev("Buds Pro", false, true)];
+        let now = vec![mouse.clone(), dev("Buds Pro", true, true)];
+        assert_eq!(headset_connected(&before, &now).iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["Buds Pro"]);
+        assert!(headset_connected(&now, &now).is_empty(), "the same list again: nothing");
+        assert!(headset_connected(&[], &[dev("Mouse", true, false)]).is_empty(), "not a sound device");
+    }
+
+    #[test]
+    fn the_charger_and_low_battery_are_announced_once_each() {
+        // (ac_line 1 = plugged; battery_flag 0 = on battery, 8 = charging)
+        let on_battery = |p: u8| from_status(0, 0, p, 0, 3600);
+        let plugged = |p: u8| from_status(1, 8, p, 0, u32::MAX);
+        assert_eq!(power_alert(Some(on_battery(40)), plugged(40)), Some(Activity::Power { plugged: true, percent: Some(40), low: false }));
+        assert_eq!(power_alert(Some(plugged(40)), on_battery(40)), Some(Activity::Power { plugged: false, percent: Some(40), low: false }));
+        assert_eq!(power_alert(Some(on_battery(21)), on_battery(20)), Some(Activity::Power { plugged: false, percent: Some(20), low: true }));
+        assert_eq!(power_alert(Some(on_battery(20)), on_battery(19)), None);
+        assert_eq!(power_alert(Some(on_battery(11)), on_battery(10)), Some(Activity::Power { plugged: false, percent: Some(10), low: true }));
+    }
+
+    #[test]
+    fn the_first_reading_announces_nothing() {
+        assert_eq!(power_alert(None, from_status(1, 8, 50, 0, u32::MAX)), None);
+        assert_eq!(power_alert(Some(from_status(0, 128, 0, 0, 0)), from_status(1, 128, 0, 0, 0)), None, "no battery");
+    }
 
     #[test]
     fn only_changes_right_after_a_key_or_our_control_count() {
