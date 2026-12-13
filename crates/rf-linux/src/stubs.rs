@@ -706,7 +706,15 @@ pub mod preview_host {
     }
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum MediaEvent { Playing(bool), DoubleClick }
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum HandlerLookup {
+        Found(u32),
+        None,
+        EmptyKey { ext: String },
+        Unregistered { ext: String, clsid: String },
+    }
     pub fn handler_for(_path: &Path) -> Option<u32> { None }
+    pub fn lookup_handler(_path: &Path) -> HandlerLookup { HandlerLookup::None }
     pub fn is_playable(_path: &Path) -> bool { false }
     pub fn mf_decodes(_codec: &str) -> bool { false }
     pub fn begin_show(_hwnd: isize) -> u64 { 0 }
