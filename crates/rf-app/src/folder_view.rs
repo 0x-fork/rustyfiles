@@ -918,6 +918,15 @@ fn add_between(selected: &mut HashSet<u32>, visible: &[u32], from: usize, to: us
     to.min(last)
 }
 
+/// Where a place in the old shown order stands in the new one: with its file when that file is still shown and at the same
+/// place when it is not. Issue 2130: a sort or a filter moved the selected file and left the keyboard at its old place. When
+/// that place was the last one Down had nowhere to go while Up still moved.
+fn remapped_place(at: Option<(usize, Option<u32>)>, visible: &[u32]) -> Option<usize> {
+    let (index, entry) = at?;
+    let last = visible.len().checked_sub(1)?;
+    Some(entry.and_then(|ei| visible.iter().position(|&i| i == ei)).unwrap_or_else(|| index.min(last)))
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum FilterEnter {
     SelectFirst,
@@ -3363,6 +3372,7 @@ impl FolderView {
         let selected_names: HashSet<Arc<str>> =
             self.selected.iter().map(|&i| self.entries[i as usize].name.clone()).collect();
         let cursor_name = self.cursor.and_then(|c| self.visible.get(c)).map(|&i| self.entries[i as usize].name.clone());
+        let anchor_name = self.anchor.and_then(|a| self.visible.get(a)).map(|&i| self.entries[i as usize].name.clone());
         let renaming_name = self.renaming.as_ref().map(|(i, _)| self.entries[*i as usize].name.clone());
         // (a grouping by a property keeps each file's group by name until the groups are made again)
         self.props_before_swap();
@@ -3405,6 +3415,10 @@ impl FolderView {
         self.cursor = cursor_name
             .and_then(|n| self.visible.iter().position(|&i| self.entries[i as usize].name == n))
             .or_else(|| old_cursor.filter(|_| !self.visible.is_empty()).map(|c| c.min(self.visible.len() - 1)));
+        let old_anchor = self.anchor;
+        self.anchor = anchor_name
+            .and_then(|n| self.visible.iter().position(|&i| self.entries[i as usize].name == n))
+            .or_else(|| old_anchor.filter(|_| !self.visible.is_empty()).map(|a| a.min(self.visible.len() - 1)));
         if let Some(n) = renaming_name {
             match self.entries.iter().position(|e| e.name == n) {
                 Some(i) => {
@@ -3577,6 +3591,8 @@ impl FolderView {
 
     fn install_view(&mut self, view: View) {
         // (installed only when it matches the current entries: see try_install_view)
+        let cursor_at = self.cursor.map(|c| (c, self.visible.get(c).copied()));
+        let anchor_at = self.anchor.map(|a| (a, self.visible.get(a).copied()));
         self.sorted_cache = Some((view.spec.1, self.entries_gen, view.sorted));
         self.view_gen += 1;
         self.rows = view.rows;
@@ -3607,11 +3623,10 @@ impl FolderView {
             let vis: HashSet<u32> = self.visible.iter().copied().collect();
             self.selected.retain(|e| vis.contains(e));
         }
-        if let Some(c) = self.cursor {
-            if c >= self.visible.len() {
-                self.cursor = None;
-                self.focus_walk = false;
-            }
+        self.cursor = remapped_place(cursor_at, &self.visible);
+        self.anchor = remapped_place(anchor_at, &self.visible);
+        if self.cursor.is_none() {
+            self.focus_walk = false;
         }
     }
 
@@ -10756,7 +10771,7 @@ mod filter_enter_tests {
 mod extend_selection_tests {
     use std::collections::HashSet;
 
-    use super::{add_between, extend_range, select_between};
+    use super::{add_between, extend_range, remapped_place, select_between};
 
     #[test]
     fn ctrl_shift_adds_a_second_run_to_the_first() {
@@ -10803,6 +10818,16 @@ mod extend_selection_tests {
         assert_eq!(extend_range(2, 6), extend_range(6, 2));
         assert_eq!(extend_range(2, 6).collect::<Vec<_>>(), vec![2, 3, 4, 5, 6]);
         assert_eq!(extend_range(3, 3).collect::<Vec<_>>(), vec![3]);
+    }
+
+    #[test]
+    fn the_keyboard_place_follows_its_file_when_the_shown_order_changes() {
+        // Issue 2130: the selected file stood last and a new order put it first. The old place stayed last so Down did nothing.
+        assert_eq!(remapped_place(Some((2, Some(2))), &[2, 1, 0]), Some(0));
+        assert_eq!(remapped_place(Some((0, Some(0))), &[2, 1, 0]), Some(2));
+        assert_eq!(remapped_place(Some((2, Some(2))), &[0, 1]), Some(1));
+        assert_eq!(remapped_place(Some((2, Some(2))), &[]), None);
+        assert_eq!(remapped_place(None, &[0, 1]), None);
     }
 
     #[test]
