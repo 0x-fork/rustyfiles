@@ -415,13 +415,22 @@ impl RightIsland {
         if super::host::vertical(cx) {
             let buttons = self.status_buttons(cx).len();
             let status = plan::status_block(buttons);
-            return 2.0 * plan::SIDE_PAD + status + plan::CLOCK_H + self.tray_extra + if self.content.bell { plan::RIGHT_GAP + plan::BUTTON } else { 0.0 } + if self.mon.is_home() && show_desktop_on(cx) { plan::SHOW_DESKTOP_EXTRA } else { 0.0 };
+            // (the clock's length along the edge is its packed lines' height, never less than the horizontal block's, issue 1932)
+            let clock = plan::vertical_height(&self.lines, plan::vertical_room(super::host::side_height_on(self.mon, cx))).max(plan::CLOCK_H);
+            return 2.0 * plan::SIDE_PAD + status + clock + self.tray_extra + if self.content.bell { plan::RIGHT_GAP + plan::BUTTON } else { 0.0 } + if self.mon.is_home() && show_desktop_on(cx) { plan::SHOW_DESKTOP_EXTRA } else { 0.0 };
         }
         if self.mon.is_home() {
             plan::right_width_for(&self.lines, self.status_buttons(cx).len()) + self.tray_extra + if show_desktop_on(cx) { plan::SHOW_DESKTOP_EXTRA } else { 0.0 }
         } else {
             plan::right_width_secondary(plan::clock_width(&self.lines), self.content.bell)
         }
+    }
+
+    /// The vertical clock block's length along the edge (dock units): its packed lines' height, never less than the horizontal
+    /// block's (issue 1932 — the block used to be [`plan::CLOCK_H`] whatever the lines needed, so the wrapped extra lines spilled
+    /// out of it).
+    fn vertical_clock_h(&self, cx: &App) -> f32 {
+        plan::vertical_height(&self.lines, plan::vertical_room(super::host::side_height_on(self.mon, cx))).max(plan::CLOCK_H)
     }
 
     /// The host's layout may have changed what this island holds (the bell, by the monitor's width): true when it did.
@@ -576,7 +585,7 @@ impl RightIsland {
 
     /// The boxes of the island's controls, dock units from its glass's top left corner (`empty.rs`).
     fn controls(&self, cx: &App) -> Vec<[f32; 4]> {
-        let clock_width = if super::host::vertical(cx) { plan::CLOCK_H } else { plan::clock_width(&self.lines) };
+        let clock_width = if super::host::vertical(cx) { self.vertical_clock_h(cx) } else { plan::clock_width(&self.lines) };
         if self.mon.is_home() {
             let mut c = super::empty::right_controls(clock_width, super::tray_strip::shape(cx), self.tray_extra, self.status_buttons(cx).len());
             // the "Show desktop" strip after the bell (the last box), the island's full height
@@ -616,7 +625,7 @@ impl RightIsland {
     fn own_anchor(&self, which: OwnTip, cx: &App) -> Option<super::tray_tip::Anchor> {
         let glass = rf_win::dock::layout::edge_axes(super::host::current_glass_rect_on(self.mon, Kind::Right, cx)?, super::host::dock_edge(cx));
         let unit = super::host::side_unit_on(self.mon, cx)?;
-        let clock_w = if super::host::vertical(cx) { plan::CLOCK_H } else { plan::clock_width(&self.lines) };
+        let clock_w = if super::host::vertical(cx) { self.vertical_clock_h(cx) } else { plan::clock_width(&self.lines) };
         let (controls, first_button) = if self.mon.is_home() {
             let shape = super::tray_strip::shape(cx);
             let cells = shape.map_or(0, |s| s.visible + usize::from(s.chevron));
@@ -1022,12 +1031,33 @@ impl Render for RightIsland {
 
         // the island's own buttons, in the user's order (none on a secondary monitor's island, and none when the user hid them all)
         let buttons = self.status_buttons(cx);
+        // (issue 1932: on the right edge the island is a narrow column, so the clock breaks at its separators into as many centred
+        // lines as the column holds — `plan::vertical_lines` — shrunk only when one piece alone is wider than the column; the
+        // block takes their height, `vertical_clock_h`)
+        let (clock_h, clock_lines): (f32, Vec<gpui::AnyElement>) = if vertical {
+            let room = plan::vertical_room(super::host::side_height_on(self.mon, cx));
+            let scale = plan::vertical_scale(&self.lines, room);
+            let lines = plan::vertical_lines(&self.lines, room)
+                .into_iter()
+                .map(|l| {
+                    let (size, line, color) = if l.time {
+                        (plan::CLOCK_TIME_SIZE * scale, plan::CLOCK_TIME_LINE * scale, pal.text().hsla())
+                    } else {
+                        (plan::CLOCK_DATE_SIZE * scale, plan::CLOCK_DATE_LINE * scale, pal.text_secondary().hsla())
+                    };
+                    div().text_size(px(size * k)).line_height(px(line * k)).text_color(color).text_center().child(l.text).into_any_element()
+                })
+                .collect();
+            (self.vertical_clock_h(cx), lines)
+        } else {
+            (plan::CLOCK_H, vec![])
+        };
         let clock = v_flex()
             .id("dock-clock")
             // (the gap after the separator that follows the buttons; without buttons there is no separator)
             .when(!vertical, |d| d.ml(px(if buttons.is_empty() { 0.0 } else { plan::RIGHT_SEP_GAP } * k)).w(px(plan::clock_width(&self.lines) * k)))
             .when(vertical, |d| d.mt(px(if buttons.is_empty() { 0.0 } else { plan::RIGHT_SEP_GAP } * k)).w_full())
-            .h(px(plan::CLOCK_H * k))
+            .h(px(clock_h * k))
             .px(px(plan::CLOCK_PAD / 2.0 * k))
             .when(!vertical, |d| d.items_end()).when(vertical, |d| d.items_center())
             .justify_center()
@@ -1035,8 +1065,11 @@ impl Render for RightIsland {
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
             .active(move |s| s.bg(pressed))
-            .child(div().text_size(px(13. * k)).line_height(px(16. * k)).child(self.lines.time.clone()))
-            .child(div().text_size(px(12. * k)).line_height(px(15. * k)).text_color(pal.text_secondary().hsla()).child(self.lines.date.clone()))
+            .children(clock_lines)
+            .when(!vertical, |d| {
+                d.child(div().text_size(px(plan::CLOCK_TIME_SIZE * k)).line_height(px(plan::CLOCK_TIME_LINE * k)).child(self.lines.time.clone()))
+                    .child(div().text_size(px(plan::CLOCK_DATE_SIZE * k)).line_height(px(plan::CLOCK_DATE_LINE * k)).text_color(pal.text_secondary().hsla()).child(self.lines.date.clone()))
+            })
             .on_hover(cx.listener(|me, on: &bool, _, cx| me.own_hover(OwnTip::Clock, *on, cx)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| super::tray_tip::press(cx))
             .on_click(move |_, _, cx| open_calendar(mon, cx));

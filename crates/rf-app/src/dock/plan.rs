@@ -194,6 +194,111 @@ pub fn clock_width(lines: &ClockLines) -> f32 {
     chars as f32 * CLOCK_CHAR + CLOCK_PAD
 }
 
+/// The time line's font size in the horizontal clock (dock units): the date takes 12.
+pub const CLOCK_TIME_SIZE: f32 = 13.0;
+/// The date line's font size in the horizontal clock (dock units).
+pub const CLOCK_DATE_SIZE: f32 = 12.0;
+/// Line heights of the two clock lines in the horizontal clock (dock units).
+pub const CLOCK_TIME_LINE: f32 = 16.0;
+pub const CLOCK_DATE_LINE: f32 = 15.0;
+/// What one character of the time line takes at [`CLOCK_TIME_SIZE`] (the 13 px line is wider than the 12 px one [`CLOCK_CHAR`]
+/// measures, in the same proportion).
+const CLOCK_TIME_CHAR: f32 = CLOCK_CHAR * CLOCK_TIME_SIZE / CLOCK_DATE_SIZE;
+/// The vertical clock's lines never shrink below this share of the horizontal sizes: smaller stops being a clock you can read at a
+/// glance, and the island would rather keep its width than lose the digits (issue 1932).
+const CLOCK_VERT_MIN_SCALE: f32 = 0.55;
+/// The vertical clock's lines never exceed the horizontal clock's sizes.
+const CLOCK_VERT_MAX_SCALE: f32 = 1.0;
+
+/// One line of the vertical (right-edge) clock: its text and whether it is a time line (the larger, primary colour) or a date line
+/// (the smaller, secondary one). Issue 1932: on the right edge the island is a narrow column, so the horizontal two lines do not
+/// fit whole and the toolkit wraps them mid-token (`10:34:` / `32 am`). The vertical clock breaks each line at its own separators
+/// instead: the time at its seconds and at the AM/PM word, the date at its year.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerticalLine {
+    pub text: String,
+    pub time: bool,
+}
+
+/// Splits `text` at any of `seps`, keeping each separator with the piece after it for rejoining, and packs the pieces onto lines
+/// no wider than `room` (dock units at the horizontal clock's sizes): a piece goes on the current line when it fits there whole,
+/// else it starts a line of its own. A single piece wider than `room` stays whole on its own line (the caller shrinks it, see
+/// [`vertical_scale`]); digits are never broken inside. Joining a line's pieces with their separators gives the text back.
+fn pack(text: &str, seps: &[char], time: bool, room: f32) -> Vec<VerticalLine> {
+    let char_w = if time { CLOCK_TIME_CHAR } else { CLOCK_CHAR };
+    // (separator before the piece, piece)
+    let mut pieces: Vec<(String, String)> = Vec::new();
+    let (mut sep, mut piece) = (String::new(), String::new());
+    for c in text.chars() {
+        if seps.contains(&c) && !piece.is_empty() {
+            pieces.push((std::mem::take(&mut sep), std::mem::take(&mut piece)));
+            sep.push(c);
+        } else {
+            piece.push(c);
+        }
+    }
+    if !piece.is_empty() {
+        pieces.push((sep, piece));
+    }
+    let mut lines: Vec<VerticalLine> = Vec::new();
+    let mut cur = String::new();
+    for (sep, piece) in pieces {
+        let joined = if cur.is_empty() { piece.clone() } else { format!("{cur}{sep}{piece}") };
+        if cur.is_empty() || joined.chars().count() as f32 * char_w <= room {
+            cur = joined;
+        } else {
+            lines.push(VerticalLine { text: std::mem::take(&mut cur), time });
+            cur = piece;
+        }
+    }
+    if !cur.is_empty() {
+        lines.push(VerticalLine { text: cur, time });
+    }
+    if lines.is_empty() {
+        lines.push(VerticalLine { text: text.to_string(), time });
+    }
+    lines
+}
+
+/// The vertical clock's lines for `lines` in a column `room` dock units wide (issue 1932): the time above the date, each broken
+/// at its own separators so nothing wraps mid-token. `10:35:27 am` / `11/12/2026` in a 64-wide column is `10:35:27`, `am`, `11/12`,
+/// `2026`; in a 40-wide one it is `10:35`, `27 am`, `11/12`, `2026` (the pieces pack back together where they fit).
+pub fn vertical_lines(lines: &ClockLines, room: f32) -> Vec<VerticalLine> {
+    let mut out = pack(&lines.time, &[' ', ':', '.'], true, room);
+    out.extend(pack(&lines.date, &[' ', '/', '.', '-'], false, room));
+    out
+}
+
+/// The share of the horizontal clock's font sizes the vertical clock is drawn at in a column `room` wide: 1 when every packed
+/// line fits whole, less when one piece alone is wider than the column (an unseparated pattern), never below
+/// [`CLOCK_VERT_MIN_SCALE`] (issue 1932).
+pub fn vertical_scale(lines: &ClockLines, room: f32) -> f32 {
+    let widest = vertical_lines(lines, room)
+        .iter()
+        .map(|l| l.text.chars().count() as f32 * if l.time { CLOCK_TIME_CHAR } else { CLOCK_CHAR })
+        .fold(0.0, f32::max);
+    if widest <= 0.0 || !room.is_finite() || room <= 0.0 {
+        return CLOCK_VERT_MAX_SCALE;
+    }
+    (room / widest).clamp(CLOCK_VERT_MIN_SCALE, CLOCK_VERT_MAX_SCALE)
+}
+
+/// The vertical clock block's height (dock units): its packed lines at [`vertical_scale`], the lengths the vertical right island
+/// is made of (issue 1932).
+pub fn vertical_height(lines: &ClockLines, room: f32) -> f32 {
+    let scale = vertical_scale(lines, room);
+    vertical_lines(lines, room)
+        .iter()
+        .map(|l| (if l.time { CLOCK_TIME_LINE } else { CLOCK_DATE_LINE }) * scale)
+        .sum()
+}
+
+/// The width the vertical clock's text may take inside a side island `side_height` units thick: the thickness minus the island's
+/// padding at both sides and the clock block's own padding (issue 1932).
+pub fn vertical_room(side_height: f32) -> f32 {
+    (side_height - 2.0 * SIDE_PAD - CLOCK_PAD).max(CLOCK_PAD)
+}
+
 /// The right island's width with its usual two buttons (network and volume): padding, two buttons, a separator between gaps, the
 /// clock, the bell, padding.
 pub fn right_width(lines: &ClockLines) -> f32 {
@@ -584,6 +689,57 @@ mod tests {
         // a long locale pattern widens it
         let long = ClockLines { time: "10:00:00 PM".into(), date: "12.11.2026".into() };
         assert!(right_width(&long) > right_width(&ten));
+    }
+
+    /// Issue 1932: the vertical clock breaks at separators, never inside digits; the pieces rejoin to each line whole, and a
+    /// column that fits the whole lines keeps the horizontal clock's two lines at the horizontal sizes.
+    #[test]
+    fn the_vertical_clock_breaks_at_separators_and_rejoins_whole() {
+        let us = ClockLines { time: "10:34:32 am".into(), date: "11/12/2026".into() };
+        // the reporter's machine at rest: a 72-thick island leaves 48 units of room
+        let room = vertical_room(72.0);
+        assert_eq!(room, 48.0);
+        let lines = vertical_lines(&us, room);
+        let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(texts, ["10:34", "32 am", "11/12", "2026"], "{lines:?}");
+        // joining the time pieces (with whatever separator each break took) and the date pieces gives each line back
+        let joined = |time: bool| {
+            lines.iter().filter(|l| l.time == time).map(|l| l.text.clone()).collect::<Vec<_>>().join("|")
+        };
+        assert_eq!(joined(true).replace('|', ":"), "10:34:32 am", "the space before am is one of the breaks");
+        assert_eq!(joined(false).replace('|', "/"), "11/12/2026");
+        // a wider column keeps the time whole and drops only the AM/PM word and the year
+        let wide: Vec<String> = vertical_lines(&us, 64.0).iter().map(|l| l.text.clone()).collect();
+        assert_eq!(wide, ["10:34:32", "am", "11/12", "2026"]);
+        // a turkish date breaks at its dots the same way
+        let tr = ClockLines { time: "14:05:07".into(), date: "12.11.2026".into() };
+        let tr_lines: Vec<String> = vertical_lines(&tr, 48.0).iter().map(|l| l.text.clone()).collect();
+        assert_eq!(tr_lines, ["14:05", "07", "12.11", "2026"]);
+        // twelve-hour noon and a one-digit hour: the pieces still rejoin
+        let one = ClockLines { time: "9:05 PM".into(), date: "1/2/2026".into() };
+        assert_eq!(vertical_lines(&one, 48.0).iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["9:05", "PM", "1/2", "2026"]);
+    }
+
+    /// Issue 1932: an unseparated pattern stays whole and the clock shrinks to fit it, never below the readable floor; a
+    /// separated one at the usual thickness needs no shrinking.
+    #[test]
+    fn the_vertical_clock_shrinks_an_unseparated_line_and_no_other() {
+        let plain = ClockLines { time: "140507".into(), date: "20261112".into() };
+        let lines = vertical_lines(&plain, 48.0);
+        assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["140507", "20261112"], "whole, unbroken");
+        let scale = vertical_scale(&plain, 48.0);
+        assert!(scale < 1.0 && scale >= 0.55, "shrunk to fit, not past readability: {scale}");
+        // the height follows the packed lines at that scale, and every line at that scale fits the room
+        let height = vertical_height(&plain, 48.0);
+        let want = (CLOCK_TIME_LINE + CLOCK_DATE_LINE) * scale;
+        assert!((height - want).abs() < 0.01, "{height} vs {want}");
+        let us = ClockLines { time: "10:34:32 am".into(), date: "11/12/2026".into() };
+        assert_eq!(vertical_scale(&us, 48.0), 1.0, "the separated reporter's clock fits whole at the usual size");
+        assert_eq!(vertical_height(&us, 48.0), 2.0 * CLOCK_TIME_LINE + 2.0 * CLOCK_DATE_LINE);
+        // an empty line never divides by zero and keeps the full size
+        let empty = ClockLines { time: String::new(), date: String::new() };
+        assert_eq!(vertical_scale(&empty, 48.0), 1.0);
+        assert_eq!(vertical_room(30.0), CLOCK_PAD, "a thinner-than-padding island still leaves the padding");
     }
 
     #[test]
