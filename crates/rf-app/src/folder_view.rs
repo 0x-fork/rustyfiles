@@ -7828,6 +7828,7 @@ impl FolderView {
         let checkboxes = prefs.show_checkboxes;
         let hover_select = prefs.select_on_hover;
         let alternating = prefs.alternating_rows;
+        let single_click = prefs.single_click;
         let heat_now = prefs.heatmap.then(now_ms);
         // folders inside an archive have no size of their own to measure
         let measurable = !self.location().path().is_some_and(crate::archive_view::is_browsable_path);
@@ -8138,7 +8139,7 @@ impl FolderView {
                 .items_center()
                 .text_size(list_text)
                 .relative()
-                .when(hand_cursor(prefs.single_click, e.is_dir()), |d| d.cursor_pointer())
+                .when(hand_cursor(single_click, e.is_dir()), |d| d.cursor_pointer())
                 .when(selected, |d| d.bg(p.selection).child(theme::selection_pill_joined(&p, sel_above, sel_below)))
                 // Settings → "Alternating row colors": by the visible index, which counts the rows as they are drawn (folded groups'
                 // rows are not in it), so the shading does not move when the list scrolls
