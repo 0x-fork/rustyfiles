@@ -152,6 +152,11 @@ thread_local! {
     /// The descriptions opened in full by a click (their settings' titles). Cleared when another page is opened: a page shows its
     /// long descriptions shortened again.
     static DESC_OPEN: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
+    /// Whether each long description fits whole in two lines at its last drawn width, per Settings view (two windows can show a
+    /// page at two widths) and per title.
+    static DESC_FITS: std::cell::RefCell<std::collections::HashMap<(Option<EntityId>, String), bool>> = std::cell::RefCell::new(std::collections::HashMap::new());
+    /// The view whose Settings page is being built (set by every [`render`]), for the keys of `DESC_FITS`.
+    static DESC_OWNER: std::cell::Cell<Option<EntityId>> = const { std::cell::Cell::new(None) };
 }
 
 /// A description this long or shorter is shown whole; a longer one is cut between `DESC_CUT_FROM` and here (the user, 2026-12-07:
@@ -180,7 +185,7 @@ pub(crate) fn desc_cut(text: &str) -> Option<usize> {
     Some(chars.get(n).map_or(text.len(), |c| c.0))
 }
 
-/// The shown part of a cut description: `…` after it when the cut is inside a sentence; none after a full stop (the arrow beside it
+/// The shown part of a cut description: `…` after it when the cut is inside a sentence; none after a full stop (the "More" after it
 /// says there is more).
 fn desc_short(text: &str, at: usize) -> String {
     let part = text[..at].trim_end();
@@ -193,8 +198,6 @@ fn never_cut(title: &str) -> bool {
     [t!("Yönetici izni gereken özellikler"), t!("Windows kabuğu olarak rustyfiles (deneysel)")].contains(&title)
 }
 
-/// A setting's description: whole when short, else cut (`desc_cut`) with an arrow; a click on it opens or closes the rest. A setting
-/// a search result was picked for shows its description whole.
 /// `text` written so that Markdown shows it as it is: every punctuation mark Markdown could read is escaped, and a line break stays
 /// one. Pure.
 fn md_literal(text: &str) -> String {
@@ -219,18 +222,55 @@ fn selectable(id: String, text: &str) -> AnyElement {
     gpui_kit::component::text::TextView::markdown(SharedString::from(id), md_literal(text)).selectable(true).into_any_element()
 }
 
+/// A setting's description: whole when short or when it fits in two lines, else cut (`desc_cut`) with "More" after it, which opens
+/// or closes the rest. A setting a search result was picked for shows its description whole.
 fn desc_view(p: &Palette, title: &str, desc: SharedString) -> AnyElement {
     let text = div().text_xs().text_color(p.text_secondary);
     let Some(at) = desc_cut(&desc).filter(|_| !never_cut(title)) else {
         return text.child(selectable(format!("desc-text-{title}"), &desc)).into_any_element();
     };
-    let open = DESC_OPEN.with(|o| o.borrow().contains(title)) || FIND.with(|f| f.borrow().as_ref().is_some_and(|t| t.title == title));
-    let shown: SharedString = if open { desc.clone() } else { desc_short(&desc, at).into() };
+    // Whether it fits is known only after layout: measured there, for the next frame.
+    let fits_key = (DESC_OWNER.with(|o| o.get()), title.to_string());
+    let measure_key = fits_key.clone();
+    let measured = desc.clone();
+    let probe = canvas(
+        move |bounds, window, _| {
+            let style = window.text_style();
+            let size = style.font_size.to_pixels(window.rem_size());
+            let lines = window
+                .text_system()
+                .shape_text(measured.clone(), size, &[style.to_run(measured.len())], Some(bounds.size.width), None)
+                .map_or(usize::MAX, |lines| lines.iter().map(|l| l.wrap_boundaries().len() + 1).sum());
+            let fits = lines <= 2;
+            // A refresh asked for while the window draws is dropped, so it gets a frame of its own.
+            if DESC_FITS.with(|f| f.borrow_mut().insert(measure_key.clone(), fits)) != Some(fits) {
+                window.request_animation_frame();
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full();
+    let found = FIND.with(|f| f.borrow().as_ref().is_some_and(|t| t.title == title));
+    if found || DESC_FITS.with(|f| f.borrow().get(&fits_key).copied()).unwrap_or(false) {
+        return text.relative().child(probe).child(selectable(format!("desc-text-{title}"), &desc)).into_any_element();
+    }
+    let open = DESC_OPEN.with(|o| o.borrow().contains(title));
+    let shown = if open {
+        format!("{} [{}](less)", md_literal(&desc), md_literal(t!("Daha az")))
+    } else {
+        format!("{} [{}](more)", md_literal(&desc_short(&desc, at)), md_literal(t!("Devamı")))
+    };
     let key = title.to_string();
-    h_flex()
+    let link_key = key.clone();
+    let words = gpui_kit::component::text::TextView::markdown(SharedString::from(format!("desc-text-{title}")), shown)
+        .selectable(true)
+        .on_link_click(move |_, _, window, _| {
+            desc_toggle(&link_key);
+            window.refresh();
+        });
+    div()
         .id(SharedString::from(format!("desc-{title}")))
-        .items_end()
-        .gap_1()
         .cursor_pointer()
         .on_click(move |ev, window, cx| {
             // The press started a text selection, which the window's selection layer ends on this same mouse-up; stopping the event
@@ -246,17 +286,21 @@ fn desc_view(p: &Palette, title: &str, desc: SharedString) -> AnyElement {
                     return;
                 }
             }
-            DESC_OPEN.with(|o| {
-                let mut o = o.borrow_mut();
-                if !o.remove(&key) {
-                    o.insert(key.clone());
-                }
-            });
+            desc_toggle(&key);
             window.refresh();
         })
-        .child(text.flex_1().min_w_0().child(selectable(format!("desc-text-{title}"), &shown)))
-        .child(Icon::new(if open { L::ChevronUp } else { L::ChevronDown }).size(px(12.)).flex_shrink_0().text_color(p.text_secondary))
+        .child(text.relative().child(probe).child(words))
         .into_any_element()
+}
+
+/// Opens a shortened description whole, or shortens it again.
+fn desc_toggle(title: &str) {
+    DESC_OPEN.with(|o| {
+        let mut o = o.borrow_mut();
+        if !o.remove(title) {
+            o.insert(title.to_string());
+        }
+    });
 }
 
 /// How long the picked setting's row stays marked.
@@ -1131,6 +1175,8 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
     let at = ui(cx).at;
     let page = at.sub.and_then(old_page_of);
     PAGE_SCROLL.with(|h| *h.borrow_mut() = Some(scroll.clone()));
+    // (the page is built while its tab's view is drawn: that view)
+    DESC_OWNER.with(|o| o.set(Some(window.current_view())));
     let s = cx.global::<Settings>().clone();
     let search = match ui(cx).search.clone() {
         Some(e) => e,
