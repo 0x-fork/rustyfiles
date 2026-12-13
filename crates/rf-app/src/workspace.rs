@@ -8657,7 +8657,13 @@ impl Render for Workspace {
                 .border_color(p.divider)
                 .child(self.shelf.clone())
         });
-        let pane_shown = self.preview_open && self.compact.is_none() && room_for_preview && self.active_tab().read(cx).location().path().is_some();
+        // (a search started on Home has no folder (`Location::path` is None, issue 377), but its results are files like any other:
+        // the pane shows them too, issue 2351)
+        let previewable = {
+            let loc = self.active_tab().read(cx).location();
+            loc.path().is_some() || matches!(loc, Location::Search { .. })
+        };
+        let pane_shown = self.preview_open && self.compact.is_none() && room_for_preview && previewable;
         // (the toolbar is drawn before this: a change of room draws once more, so its button follows)
         if self.preview_no_room == room_for_preview {
             self.preview_no_room = !room_for_preview;
