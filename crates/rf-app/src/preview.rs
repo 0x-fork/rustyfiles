@@ -99,6 +99,8 @@ pub struct Preview {
     wide: Option<(f32, f32)>,
     /// Time marks (a test copy with RUSTYFILES_PREVIEW_TRACE only).
     trace: crate::preview_trace::PaneTrace,
+    /// Sniffed `.ts` classification for the current target (`true` = MPEG transport stream, `false` = text/TypeScript).
+    ts_video: Option<(PathBuf, bool)>,
 }
 
 /// How long the previous thumbnail may stand in for one that is still loading.
@@ -151,6 +153,23 @@ fn is_markdown(e: &Entry) -> bool {
 /// Types whose properties hold more than the file system knows (a length, a resolution, an author).
 fn is_rich(e: &Entry) -> bool {
     matches!(icons::category(e), Category::Image | Category::Video | Category::Audio | Category::Pdf | Category::Document | Category::Spreadsheet)
+}
+
+fn category_for_ts(path: &Path, e: &Entry, ts_video: Option<&(PathBuf, bool)>) -> Category {
+    if !e.is_dir() && !e.is_cloud_placeholder() && e.ext.eq_ignore_ascii_case("ts") {
+        if ts_video.is_some_and(|(tp, is_vid)| tp == path && *is_vid) {
+            return Category::Video;
+        }
+        return Category::Code;
+    }
+    icons::category(e)
+}
+
+fn is_playable_entry(path: &Path, e: &Entry, ts_video: Option<&(PathBuf, bool)>) -> bool {
+    !e.is_dir()
+        && !e.is_cloud_placeholder()
+        && matches!(category_for_ts(path, e, ts_video), Category::Video | Category::Audio)
+        && rf_win::preview_host::is_playable(path)
 }
 
 fn is_text_like(e: &Entry) -> bool {
@@ -234,6 +253,7 @@ impl Preview {
             _hold_task: None,
             wide: None,
             trace: Default::default(),
+            ts_video: None,
         }
     }
 
@@ -266,7 +286,7 @@ impl Preview {
 
     fn render_large(&mut self, path: PathBuf, e: Entry, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::for_window(window);
-        let cat = icons::category(&e);
+        let cat = self.effective_category(&path, &e);
         let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
         let real = self.real_of(&path);
         let handler = !self.occluded && real.is_some() && self.wants_handler(&path, &e, cx);
@@ -505,9 +525,13 @@ impl Preview {
         }
     }
 
+    fn effective_category(&self, path: &Path, e: &Entry) -> Category {
+        category_for_ts(path, e, self.ts_video.as_ref())
+    }
+
     /// Audio / video with no Windows preview handler: our own player.
     fn playable(&self, path: &Path, e: &Entry) -> bool {
-        !e.is_dir() && !e.is_cloud_placeholder() && matches!(icons::category(e), Category::Video | Category::Audio) && rf_win::preview_host::is_playable(path)
+        is_playable_entry(path, e, self.ts_video.as_ref())
     }
 
     fn owner(window: &Window) -> Option<isize> {
@@ -854,6 +878,7 @@ impl Preview {
         }));
         self.stop_player();
         self._task = None;
+        self.ts_video = None;
         self.media = None;
         self._media_task = None;
         self.extra = None;
@@ -945,7 +970,26 @@ impl Preview {
             }
         }
         if let Some((path, e)) = &self.target {
-            if !e.is_dir() && is_text_like(e) && e.size > 0 && !e.is_cloud_placeholder() && (!in_archive || e.size <= crate::archive_view::PREVIEW_EXTRACT_MAX) {
+            if !e.is_dir() && e.ext.eq_ignore_ascii_case("ts") && e.size > 0 && !e.is_cloud_placeholder() && (!in_archive || e.size <= crate::archive_view::PREVIEW_EXTRACT_MAX) {
+                let path = path.clone();
+                let p2 = path.clone();
+                let read = cx.background_spawn(async move {
+                    let real = if p2.exists() { Some(p2) } else { crate::archive_view::real_copy(&p2) };
+                    match real {
+                        Some(r) if crate::video_thumb::is_video_file(&r) => (true, None),
+                        Some(r) => (false, read_text_head(&r)),
+                        None => (false, None),
+                    }
+                });
+                self._task = Some(cx.spawn(async move |this, cx| {
+                    let (is_video, text) = read.await;
+                    let _ = this.update(cx, |v, cx| {
+                        v.ts_video = Some((path.clone(), is_video));
+                        v.text = text.map(|t| (path, t.into()));
+                        cx.notify();
+                    });
+                }));
+            } else if !e.is_dir() && is_text_like(e) && e.size > 0 && !e.is_cloud_placeholder() && (!in_archive || e.size <= crate::archive_view::PREVIEW_EXTRACT_MAX) {
                 let path = path.clone();
                 let p2 = path.clone();
                 let md = is_markdown(e);
@@ -1137,7 +1181,7 @@ impl Render for Preview {
         if let Some(size) = self.wide {
             return self.render_wide(path, e, size, window, cx);
         }
-        let cat = icons::category(&e);
+        let cat = self.effective_category(&path, &e);
         let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
         let real = self.real_of(&path);
         let handler = !self.occluded && real.is_some() && self.wants_handler(&path, &e, cx);
@@ -1558,5 +1602,22 @@ mod tests {
         let rows = item_property_rows(Path::new(r"C:\parent\photo.jpg"), &entry, None, &media);
         assert_eq!(rows.len(), 6);
         assert!(rows.iter().any(|(_, value)| value == "1920 x 1080"));
+    }
+
+    #[test]
+    fn ts_preview_distinguishes_typescript_from_mpeg_stream() {
+        let code = Entry::new("app.ts", EntryKind::File, 64, 0, 0, 0);
+        let code_path = Path::new(r"C:\src\app.ts");
+        assert_eq!(super::category_for_ts(code_path, &code, None), super::Category::Code);
+        assert!(!super::is_playable_entry(code_path, &code, None));
+        let ts_code = (code_path.to_path_buf(), false);
+        assert_eq!(super::category_for_ts(code_path, &code, Some(&ts_code)), super::Category::Code);
+        assert!(!super::is_playable_entry(code_path, &code, Some(&ts_code)));
+
+        let stream = Entry::new("clip.ts", EntryKind::File, 188 * 3, 0, 0, 0);
+        let stream_path = Path::new(r"C:\video\clip.ts");
+        let ts_vid = (stream_path.to_path_buf(), true);
+        assert_eq!(super::category_for_ts(stream_path, &stream, Some(&ts_vid)), super::Category::Video);
+        assert!(super::is_playable_entry(stream_path, &stream, Some(&ts_vid)));
     }
 }
