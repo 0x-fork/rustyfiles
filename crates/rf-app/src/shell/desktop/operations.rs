@@ -308,13 +308,46 @@ impl DesktopView {
         }
     }
 
-    /// Items of the Public Desktop (with the user's own `own` selected beside them): every account on the PC has them, so the user is
-    /// always asked, whatever "Confirm before deleting" says, and Windows asks for an administrator next; then an elevated copy of
-    /// rustyfiles deletes them for good (`rf_win::desktop::shared_delete`: the Recycle Bin needs the shell's copy engine, which does not
-    /// finish without Explorer). The user's own items go the usual way after the same answer.
+    /// Items of the Public Desktop (with the user's own `own` selected beside them): every account on the PC has them and only an
+    /// administrator may delete them. With the administrator switch on, the helper deletes them after its own question and Windows asks
+    /// nothing (`admin_helper::delete_shared`); without it (or with an older helper), [`Self::ask_shared`].
     fn delete_shared(&mut self, shared: Vec<PathBuf>, own: Vec<PathBuf>, permanent: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !crate::admin_helper::ON.load(std::sync::atomic::Ordering::Relaxed) {
+            return self.ask_shared(shared, own, permanent, window, cx);
+        }
+        // (the user's own items go the usual way, with their own question)
+        self.delete_paths(own, permanent, window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let paths = shared.clone();
+            let out = cx.background_spawn(async move { crate::admin_helper::delete_shared(&paths) }).await;
+            log::info!("shared desktop: helper delete {out:?}");
+            use crate::admin_helper::SharedDelete;
+            match out {
+                SharedDelete::Done | SharedDelete::Declined => {}
+                SharedDelete::Failed => {
+                    let _ = this.update(cx, |v, cx| v.say(t!("Ortak masaüstündeki bazı öğeler silinemedi"), cx));
+                }
+                SharedDelete::Unavailable => {
+                    let _ = this.update_in(cx, |v, window, cx| v.ask_shared(shared, Vec::new(), permanent, window, cx));
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// The way without the helper: the user is always asked, whatever "Confirm before deleting" says, and Windows asks for an
+    /// administrator next. With Explorer running, Windows' own copy engine moves them to the Recycle Bin (and asks for the rights
+    /// itself); without it (rustyfiles as the shell, where that engine never finishes) an elevated copy of rustyfiles deletes them for
+    /// good (`rf_win::desktop::shared_delete`), and the question says so. The user's own items go the usual way after the same answer.
+    fn ask_shared(&mut self, shared: Vec<PathBuf>, own: Vec<PathBuf>, permanent: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let to_bin = rf_win::engine_guard::shell_present();
         let what = if shared.len() == 1 { format!("\"{}\"", rf_core::history::display_name(&shared[0])) } else { crate::i18n::items(shared.len()) };
-        let msg = format!("{what}: {}", t!("Bu bilgisayardaki bütün hesapların masaüstünde. Herkes için kalıcı olarak silinecek; Windows yönetici izni isteyecek."));
+        let how = if to_bin {
+            t!("Bu bilgisayardaki bütün hesapların masaüstünde. Herkes için Geri Dönüşüm Kutusu'na taşınacak; Windows yönetici izni isteyecek.")
+        } else {
+            t!("Bu bilgisayardaki bütün hesapların masaüstünde. Herkes için kalıcı olarak silinecek; Windows yönetici izni isteyecek.")
+        };
+        let msg = format!("{what}: {how}");
         let this = cx.entity().downgrade();
         crate::prompt::show(
             t!("Herkes için silinsin mi?"),
@@ -328,9 +361,24 @@ impl DesktopView {
                     }
                     let (shared, this) = (shared.clone(), this.clone());
                     cx.spawn(async move |cx| {
-                        let out = cx.background_spawn(async move { rf_win::desktop::shared_delete::delete_elevated(&shared) }).await;
-                        log::info!("shared desktop: delete {out:?}");
                         use rf_win::desktop::shared_delete::Outcome;
+                        let out = cx
+                            .background_spawn(async move {
+                                if !to_bin {
+                                    return rf_win::desktop::shared_delete::delete_elevated(&shared);
+                                }
+                                match rf_win::fileops::delete(&shared, false) {
+                                    Ok(true) => Outcome::Done,
+                                    // (Windows' administrator question was answered no, or the engine's own window cancelled)
+                                    Ok(false) => Outcome::Declined,
+                                    Err(e) => {
+                                        log::warn!("shared desktop: the move to the Recycle Bin failed: {e:#}");
+                                        Outcome::Failed
+                                    }
+                                }
+                            })
+                            .await;
+                        log::info!("shared desktop: delete {out:?} (to the bin: {to_bin})");
                         let text = match out {
                             Outcome::Done => return,
                             Outcome::Declined => t!("Silinmedi: Windows'un yönetici izni verilmedi"),
