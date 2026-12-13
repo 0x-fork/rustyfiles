@@ -268,8 +268,9 @@ impl LeftIsland {
         self.sync_room(cx);
         let wanted = self.wanted_length(cx);
         if let Some(w) = width_to_report(self.reported, wanted) {
-            self.reported = w;
-            super::host::set_width(self.mon, Kind::Left, w, cx);
+            // (the host has no dock for this island yet while it is made: a width it did not take is asked for again, issue 2192)
+            let taken = super::host::set_width(self.mon, Kind::Left, w, cx);
+            self.reported = plan::remembered_width(self.reported, w, taken);
         }
     }
 
