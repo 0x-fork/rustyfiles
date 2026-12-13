@@ -3158,4 +3158,6 @@ pub const EN: &[(&str, &str)] = &[
     ("Anahtarlarınız (Başlangıç ve Dock ve kabuk sayfalarında) bu modlardan birine uymuyor. Bir mod seçmek onları birlikte değiştirir.", "Your switches (on the Start and Dock and shell pages) don't match one of these modes. Choosing a mode sets them together."),
     ("Bir sonraki oturum açışında Explorer geri gelir. O zamana kadar Dock açık kalır, çünkü şu an Explorer çalışmıyor ve Dock olmadan görev çubuğu olmazdı; sonra Dock ve kabuk sayfasından kapatabilirsiniz.", "Explorer comes back at the next sign-in. Until then the Dock stays on: Explorer is not running now, and without the Dock there would be no taskbar. You can turn it off on the Dock and shell page afterwards."),
     ("Özel", "Custom"),
+    ("Yılbaşı süsleri hazır: Dock'ta kar, arama kutularında buz. Açmak ister misin?", "New Year's decorations are ready: snow on the Dock, ice on the search fields. Turn them on?"),
+    ("Süsleri aç", "Turn them on"),
 ];

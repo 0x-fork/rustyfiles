@@ -1161,8 +1161,8 @@ pub struct Settings {
     #[serde(skip_serializing_if = "is_hundred")]
     pub text_percent: u16,
     /// The season's decorations (the New Year's: snow on the Dock's islands, ice on the search fields), drawn only while the season an
-    /// update turned on holds (`seasonal::SEASON`). On: outside a season it changes nothing, and a seasonal touch nobody turns on is a
-    /// touch nobody sees. Settings > General > Seasonal.
+    /// update turned on holds (`seasonal::SEASON`). Off by default (2026-12-13: a look that changes by itself should be asked for):
+    /// while a season holds, a notice strip offers it once (`notices`). Settings > General > Seasonal.
     pub seasonal_decor: bool,
     /// No longer read: the first day of the season whose Windows notification was sent ("2026-12-10"). Kept so that files that carry it
     /// load as they are.
@@ -1892,7 +1892,7 @@ impl Default for Settings {
             hg_freeze_behind: false,
             font: None,
             text_percent: 100,
-            seasonal_decor: true,
+            seasonal_decor: false,
             seasonal_notice: String::new(),
             seasonal_strip_seen: String::new(),
             show_toolbar: true,
