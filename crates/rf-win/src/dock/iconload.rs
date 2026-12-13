@@ -145,12 +145,25 @@ fn window_icon_differs(program: &Path, window: isize) -> bool {
     let (Some(own), Some(app)) = (super::icons::window_icon(window, COMPARE_PX), program_frame(program, 0, COMPARE_PX)) else {
         return false;
     };
-    !same_picture(&own, &app)
+    replaced_logo(&own, &app)
+}
+
+/// Whether a window's icon is ANOTHER app's logo, not a variant of its program's: most of its pixels differ at [`COMPARE_PX`]. A
+/// variant leads to nothing but a blurrier picture: a window's icon has 32 or 48 px, the program's file 256, and the dock draws
+/// 60 to 90 (measured: Chrome's window icon, its profile picture's badge on the logo, differs from chrome.exe's on 36 % of the
+/// pixels, so a lone Chrome or Brave window drew its 48 px icon, blurred, until a second window brought the program's back:
+/// reported on Discord on 2026-12-13; a mini program's logo against its runtime's icon differed on 95 %). Pure.
+fn replaced_logo(a: &Bgra, b: &Bgra) -> bool {
+    let (a, b) = (super::resample::square(a, COMPARE_PX), super::resample::square(b, COMPARE_PX));
+    let differing = a.data.chunks_exact(4).zip(b.data.chunks_exact(4)).filter(|(p, q)| p.iter().zip(q.iter()).any(|(x, y)| x.abs_diff(*y) > 24)).count();
+    // more than six pixels in ten
+    differing * 10 > 6 * (COMPARE_PX * COMPARE_PX) as usize
 }
 
 /// Whether two pictures are the same icon: at [`COMPARE_PX`], all but a few pixels are the same drawing. (Measured: one logo from a
 /// program's 32 px frame and from a window's 48 px one differed on 3 % of the pixels; a mini program's logo and its runtime's icon on
 /// 95 %.) Pure.
+#[cfg(test)]
 fn same_picture(a: &Bgra, b: &Bgra) -> bool {
     let (a, b) = (super::resample::square(a, COMPARE_PX), super::resample::square(b, COMPARE_PX));
     let mut differing = 0usize;
@@ -632,6 +645,22 @@ mod tests {
         let mut other = a.clone();
         other.data.chunks_exact_mut(4).take(400).for_each(|p| p[1] = 0);
         assert!(!same_picture(&a, &other), "more than 10 % is a different picture");
+    }
+
+    #[test]
+    fn only_another_apps_logo_on_a_window_leads_not_a_badged_variant() {
+        let n = (COMPARE_PX * COMPARE_PX) as usize;
+        let plain = Bgra { width: COMPARE_PX, height: COMPARE_PX, data: [40u8, 80, 160, 255].repeat(n) };
+        let with = |share: usize| {
+            let mut b = plain.clone();
+            for px in b.data.chunks_exact_mut(4).take(n * share / 100) {
+                px.copy_from_slice(&[240, 240, 20, 255]);
+            }
+            b
+        };
+        assert!(!replaced_logo(&plain, &with(36)), "a browser's profile badge (36 % measured on Chrome) keeps the program's sharp frames");
+        assert!(replaced_logo(&plain, &with(95)), "a mini program's logo in its runtime's window (95 %) leads");
+        assert!(!replaced_logo(&plain, &plain));
     }
 
     #[test]
