@@ -49,6 +49,11 @@ fn last_user() -> Option<u64> {
     }
 }
 
+/// Whether a brightness reading is news: not the first one (the state when the watch starts) and not the value it already had. Pure.
+pub fn brightness_changed(before: Option<u32>, now: u32) -> bool {
+    before.is_some_and(|b| b != now)
+}
+
 /// The low battery levels announced once each while the battery runs down (design, "My calls").
 pub const LOW_AT: [u8; 2] = [20, 10];
 
@@ -128,10 +133,17 @@ pub fn start(cx: &mut App) -> Sources {
         *prev = Some(snap.devices.clone());
     });
     let watch_tx = tx;
+    // (Windows sends the panel's brightness once when the watch registers, and again with the same value at times: only a real change
+    // is news)
+    let last_brightness = std::sync::Mutex::new(None::<u32>);
     let watch = hyperwatch::start(move |signal| match signal {
         hyperwatch::Signal::UserKey => note_user_change(),
         hyperwatch::Signal::PanelBrightness(v) => {
-            let _ = watch_tx.unbounded_send(Event::Push(Activity::Brightness { level: v as f32 / 100.0 }));
+            let mut prev = last_brightness.lock().unwrap_or_else(|e| e.into_inner());
+            if brightness_changed(*prev, v) {
+                let _ = watch_tx.unbounded_send(Event::Push(Activity::Brightness { level: v as f32 / 100.0 }));
+            }
+            *prev = Some(v);
         }
     });
     let pump = cx.spawn(async move |cx| {
@@ -145,7 +157,14 @@ pub fn start(cx: &mut App) -> Sources {
 
 #[cfg(test)]
 mod tests {
-    use super::{headset_connected, power_alert, user_caused};
+    use super::{brightness_changed, headset_connected, power_alert, user_caused};
+
+    #[test]
+    fn only_a_real_brightness_change_is_news() {
+        assert!(!brightness_changed(None, 70), "the reading at the start");
+        assert!(!brightness_changed(Some(70), 70), "the same value again");
+        assert!(brightness_changed(Some(70), 60));
+    }
     use rf_win::dock::hyperisland::Activity;
     use rf_win::sysstatus::bluetooth::Device;
     use rf_win::sysstatus::power::from_status;

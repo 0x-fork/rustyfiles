@@ -51,8 +51,9 @@ pub fn start(callback: impl Fn(Signal) + Send + 'static) -> Subscription {
     Subscription::new(move || {
         use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
         use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
-        let w = hwnd.load(Ordering::Acquire);
-        if w != 0 {
+        // (no window yet: the cell says "closed", and the thread ends as soon as it has made one)
+        let w = hwnd.swap(-1, Ordering::AcqRel);
+        if w > 0 {
             let _ = unsafe { PostMessageW(Some(HWND(w as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0)) };
         }
     })
@@ -84,13 +85,18 @@ fn run(out: Arc<AtomicIsize>, callback: Box<dyn Fn(Signal) + Send>) {
             log::warn!("hyperwatch: no window");
             return;
         };
+        // (published at once: a subscription dropped while the registrations below run still finds the window to close; one dropped
+        // before this point has marked the cell -1, and the thread ends here)
+        if out.compare_exchange(0, hwnd.0 as isize, Ordering::AcqRel, Ordering::Acquire).is_err() {
+            let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
+            return;
+        }
         // (raw input needs a window that is not message-only for INPUTSINK on some systems; a message-only one works on Windows 10 and 11)
         let keyboard = RAWINPUTDEVICE { usUsagePage: 0x01, usUsage: 0x06, dwFlags: RIDEV_INPUTSINK, hwndTarget: hwnd };
         if RegisterRawInputDevices(&[keyboard], size_of::<RAWINPUTDEVICE>() as u32).is_err() {
             log::warn!("hyperwatch: the keys cannot be watched");
         }
         let power = RegisterPowerSettingNotification(HANDLE(hwnd.0), &GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS, DEVICE_NOTIFY_WINDOW_HANDLE);
-        out.store(hwnd.0 as isize, Ordering::Release);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             DispatchMessageW(&msg);

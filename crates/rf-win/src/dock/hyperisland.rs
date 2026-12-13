@@ -75,6 +75,11 @@ pub enum Form {
 pub struct Island {
     live: Vec<(Activity, u64)>,
     expanded: bool,
+    /// The user closed it with a double click: the activities stay (and their times run), nothing shows until the next double click
+    /// or the next news.
+    closed: bool,
+    /// How many double clicks have brought the next activity round since the last news: after the last one comes "closed".
+    turns: usize,
 }
 
 impl Island {
@@ -87,6 +92,8 @@ impl Island {
         let kind = a.kind();
         self.live.retain(|(x, _)| x.kind() != kind);
         self.live.insert(0, (a, now_ms + duration_ms(kind)));
+        self.closed = false;
+        self.turns = 0;
     }
 
     /// Lets the times run to `now_ms`: what is over goes. True when something went. Nothing goes while expanded.
@@ -96,12 +103,22 @@ impl Island {
         }
         let before = self.live.len();
         self.live.retain(|(_, until)| *until > now_ms);
+        if self.live.is_empty() {
+            self.closed = false;
+            self.turns = 0;
+        }
         self.live.len() != before
+    }
+
+    /// Something is there, shown or closed by the user (a double click on the middle island then belongs to HyperIsland).
+    pub fn has_live(&self) -> bool {
+        !self.live.is_empty()
     }
 
     pub fn form(&self) -> Form {
         match (self.live.len(), self.expanded) {
             (0, _) => Form::Hidden,
+            _ if self.closed => Form::Hidden,
             (_, true) => Form::Expanded,
             (1, false) => Form::Compact,
             _ => Form::CompactAndMinimal,
@@ -116,12 +133,28 @@ impl Island {
         if self.expanded { None } else { self.live.get(1).map(|(a, _)| a) }
     }
 
-    /// The double click: the next activity takes the compact place (with its full time), the compact one goes to the end.
+    /// The double click goes round: each activity in turn takes the compact place (with its full time), and after the last one the
+    /// island is closed; the next double click opens it again from the newest (user, 2026-12-13: "music open, a double click closes
+    /// it, another opens it; with more open, it goes between them, closed included").
     pub fn cycle(&mut self, now_ms: u64) {
-        if self.live.len() < 2 {
+        if self.live.is_empty() {
             return;
         }
-        self.live.rotate_left(1);
+        self.expanded = false;
+        if self.closed {
+            self.closed = false;
+            self.turns = 0;
+        } else if self.turns + 1 >= self.live.len() {
+            // (back to the order it had before the turns: the newest first, as it opens again)
+            let back = self.turns % self.live.len();
+            self.live.rotate_right(back);
+            self.closed = true;
+            self.turns = 0;
+            return;
+        } else {
+            self.live.rotate_left(1);
+            self.turns += 1;
+        }
         let kind = self.live[0].0.kind();
         self.live[0].1 = self.live[0].1.max(now_ms + duration_ms(kind));
     }
@@ -153,6 +186,8 @@ impl Island {
     pub fn clear(&mut self) {
         self.live.clear();
         self.expanded = false;
+        self.closed = false;
+        self.turns = 0;
     }
 }
 
@@ -264,6 +299,34 @@ mod tests {
         i.collapse(10_000);
         i.tick(10_000 + 1500);
         assert_eq!(i.form(), Form::Hidden);
+    }
+
+    #[test]
+    fn a_double_click_goes_round_the_activities_and_closed() {
+        let mut i = Island::new();
+        i.push(Activity::Language { code: "TR".into() }, 0);
+        i.push(Activity::Volume { level: 0.2, muted: false }, 10);
+        assert_eq!(i.compact().map(Activity::kind), Some(Kind::Volume));
+        i.cycle(20);
+        assert_eq!(i.compact().map(Activity::kind), Some(Kind::Language));
+        i.cycle(30);
+        assert_eq!(i.form(), Form::Hidden, "after the last one: closed");
+        assert!(i.has_live(), "closed by the user, the activities are still there");
+        i.cycle(40);
+        assert_eq!(i.compact().map(Activity::kind), Some(Kind::Volume), "and round again");
+    }
+
+    #[test]
+    fn one_activity_closes_and_opens_on_a_double_click_and_news_opens_it() {
+        let mut i = Island::new();
+        i.push(Activity::Headset { name: "Buds".into(), battery: None }, 0);
+        i.cycle(10);
+        assert_eq!(i.form(), Form::Hidden);
+        i.cycle(20);
+        assert_eq!(i.form(), Form::Compact);
+        i.cycle(30);
+        i.push(Activity::Volume { level: 0.5, muted: false }, 40);
+        assert_eq!(i.form(), Form::CompactAndMinimal, "new news opens a closed island");
     }
 
     #[test]

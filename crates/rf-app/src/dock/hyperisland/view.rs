@@ -20,11 +20,28 @@ pub struct HyperView {
     _watch: Option<Task<()>>,
     shown: bool,
     focus: FocusHandle,
+    /// A first click waits out the double-click time before it opens the expanded form: a double click only cycles.
+    pending_expand: Option<Task<()>>,
+    _activation: Option<Subscription>,
 }
 
 impl HyperView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        HyperView { hwnd: crate::look::window::hwnd_of(window), popup: None, _watch: None, shown: false, focus: cx.focus_handle() }
+        // a click elsewhere (another program takes the foreground) puts the expanded form back
+        let activation = cx.observe_window_activation(window, |_, window, cx| {
+            if !window.is_window_active() && super::model(cx).is_some_and(|m| m.form() == Form::Expanded) {
+                cx.defer(|cx| super::apply(Event::Collapse, cx));
+            }
+        });
+        HyperView {
+            hwnd: crate::look::window::hwnd_of(window),
+            popup: None,
+            _watch: None,
+            shown: false,
+            focus: cx.focus_handle(),
+            pending_expand: None,
+            _activation: Some(activation),
+        }
     }
 
     pub fn hwnd(&self) -> isize {
@@ -149,18 +166,27 @@ impl Render for HyperView {
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
                         if ev.click_count >= 2 {
+                            // (the first click's opening is called off: a double click only brings the next activity round)
+                            this.pending_expand = None;
                             cx.defer(|cx| super::apply(Event::Cycle, cx));
                             return;
                         }
                         let expanded = super::model(cx).is_some_and(|m| m.form() == Form::Expanded);
                         if expanded {
                             cx.defer(|cx| super::apply(Event::Collapse, cx));
-                        } else {
-                            // (the expanded form takes the keyboard, so that Escape puts it back)
-                            rf_win::window::bring_to_front_quietly(this.hwnd);
-                            window.focus(&this.focus, cx);
-                            cx.defer(|cx| super::apply(Event::Expand, cx));
+                            return;
                         }
+                        let wait = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() };
+                        this.pending_expand = Some(cx.spawn_in(window, async move |this, cx| {
+                            cx.background_executor().timer(std::time::Duration::from_millis(u64::from(wait))).await;
+                            let _ = this.update_in(cx, |this, window, cx| {
+                                this.pending_expand = None;
+                                // (the expanded form takes the keyboard, so that Escape puts it back)
+                                rf_win::window::bring_to_front_quietly(this.hwnd);
+                                window.focus(&this.focus, cx);
+                                cx.defer(|cx| super::apply(Event::Expand, cx));
+                            });
+                        }));
                     })),
             )
             .into_any_element()

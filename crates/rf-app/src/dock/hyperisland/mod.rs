@@ -55,6 +55,8 @@ struct Hyper {
     _sources: Option<sources::Sources>,
     /// Shown in its full-screen form: alone at the bottom of a monitor whose Dock is hidden for a full-screen program.
     full_screen: bool,
+    /// The monitor whose middle island grows for it now (a growth stays with its island: another monitor is a new growth).
+    mon: Option<host::MonId>,
 }
 
 impl Global for Hyper {}
@@ -86,7 +88,7 @@ fn start(cx: &mut App) {
     };
     let hwnd = window.read_with(cx, |v, _| v.hwnd()).unwrap_or(0);
     grow_host::set_hyper_hooks(Some(HyperHooks { redraw, place_again: refresh }), cx);
-    cx.set_global(Hyper { window, hwnd, model: Island::new(), shown: false, closing: false, timer: None, hide: None, _sources: None, full_screen: false });
+    cx.set_global(Hyper { window, hwnd, model: Island::new(), shown: false, closing: false, timer: None, hide: None, _sources: None, full_screen: false, mon: None });
     let started = sources::start(cx);
     if let Some(h) = hyper_mut(cx) {
         h._sources = Some(started);
@@ -104,6 +106,11 @@ fn stop(cx: &mut App) {
     let h = cx.remove_global::<Hyper>();
     let _ = h.window.update(cx, |_, window, _| window.remove_window());
     log::info!("hyperisland: stopped");
+}
+
+/// Whether a double click on the middle island's empty glass goes to HyperIsland: it has something, shown or closed by the user.
+pub(crate) fn takes_double_click(cx: &App) -> bool {
+    cx.try_global::<Hyper>().is_some_and(|h| h.model.has_live())
 }
 
 /// Whether it shows in its full-screen form (no island grows then: the view fills its window).
@@ -156,6 +163,8 @@ fn refresh(cx: &mut App) {
         // the Dock there is hidden for a full-screen program: alone at the monitor's bottom, never over exclusive full screen (a game
         // drawing straight to the screen would break or drop out of it)
         if rf_win::dock::fullscreen::exclusive_d3d() {
+            // (the times still run: what is over goes, as if it had been shown)
+            schedule(cx);
             return;
         }
         let Some((scale, _)) = host::monitor_work(cx) else { return };
@@ -169,6 +178,13 @@ fn refresh(cx: &mut App) {
         return;
     };
     let dark = island.borrow().dark();
+    // the user moved to another monitor while the island was up: the growth of the old island ends at once and the new one grows
+    let moved = cx.try_global::<Hyper>().is_some_and(|h| h.shown && !h.full_screen && h.mon.is_some_and(|m| m != mon));
+    if moved {
+        grow_host::abort_of(Slot::Hyper, cx);
+        hide_full_screen(cx);
+    }
+    let shown = shown && !moved;
     let content = rules::rect_for(form, kind, glass, scale, false);
     let Some(grown) = grow_host::prepare(Prep { owner: Owner::Hyper, cfg, side: Side::Left, island_glass: glass, panel: content, hwnd, island, dark, scale }, cx) else {
         return;
@@ -178,6 +194,7 @@ fn refresh(cx: &mut App) {
         h.closing = false;
         h.hide = None;
         h.full_screen = false;
+        h.mon = Some(mon);
     }
     if was_full_screen {
         // (the full-screen program went while HyperIsland stood alone: it is shown again as the island's growth)
@@ -238,7 +255,8 @@ fn show_full_screen(hwnd: isize, rect: Rect, cx: &mut App) {
             cx.update(|cx| {
                 let _ = window.update(cx, |v, window, cx| {
                     v.on_hidden(window, cx);
-                    v.on_shown(false, window, cx);
+                    let dark = host::island_glass(Kind::Middle, cx).is_some_and(|i| i.borrow().dark());
+                    v.on_shown(dark, window, cx);
                 });
             });
         }
@@ -268,6 +286,10 @@ fn close(cx: &mut App) {
         return;
     }
     let Some(ms) = grow_host::begin_close_of(Slot::Hyper, cx) else {
+        // (no growth to shrink: the glass never came, or it was let go already; the window goes at once)
+        if let Some(h) = hyper_mut(cx) {
+            h.closing = true;
+        }
         hide_now(cx);
         return;
     };
@@ -291,6 +313,7 @@ fn hide_now(cx: &mut App) {
     h.shown = false;
     h.closing = false;
     h.hide = None;
+    h.mon = None;
     let (hwnd, window) = (h.hwnd, h.window);
     geo::hide(hwnd);
     grow_host::finish_of(Owner::Hyper, cx);
