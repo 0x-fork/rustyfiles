@@ -81,6 +81,8 @@ fn reread_system_accent() -> bool {
 pub fn follow_system_accent(cx: &mut App) {
     use futures::StreamExt as _;
     let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
+    #[cfg(target_os = "linux")]
+    let wal_tx = tx.clone();
     let watch = rf_win::desktop::regnotify::watch_keys_with(
         &[r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent"],
         false,
@@ -88,11 +90,28 @@ pub fn follow_system_accent(cx: &mut App) {
             let _ = tx.unbounded_send(());
         }),
     );
+    // Linux (issue 2): pywal writes the theme's colours to ~/.cache/wal when the wallpaper changes; the accent follows it at once:
+    // the colour read last is forgotten as soon as pywal is done writing (100 ms without a write), and read again
+    #[cfg(target_os = "linux")]
+    let wal = {
+        let tx = wal_tx;
+        std::env::var_os("HOME")
+            .map(|h| std::path::PathBuf::from(h).join(".cache/wal"))
+            .filter(|d| d.is_dir())
+            .and_then(|d| rf_win::watch::watch_dir(&d, std::time::Duration::from_millis(100), move || {
+                rf_win::accent::forget();
+                let _ = tx.unbounded_send(());
+            }).ok())
+    };
     cx.spawn(async move |cx| {
         let _watch = watch;
+        #[cfg(target_os = "linux")]
+        let _wal = wal;
         while rx.next().await.is_some() {
-            // (Windows writes several values in a row: one look after they settle)
-            cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
+            // (Windows writes several values in a row: one look after they settle; on Linux the watch already waited for that)
+            if !cfg!(target_os = "linux") {
+                cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
+            }
             while rx.try_recv().is_ok() {}
             if reread_system_accent() {
                 log::info!("theme: Windows' accent colour changed");
@@ -239,6 +258,12 @@ impl Palette {
             crate::settings::ThemePref::Light => Self::light(),
             crate::settings::ThemePref::Dark => Self::dark(),
             crate::settings::ThemePref::Black => Self::black(),
+            // Linux: the desktop's own setting (KDE, pywal, GNOME: rf_win::accent), since without a settings portal GPUI says light
+            #[cfg(target_os = "linux")]
+            crate::settings::ThemePref::System => {
+                if rf_win::accent::apps_use_dark() { Self::dark() } else { Self::light() }
+            }
+            #[cfg(not(target_os = "linux"))]
             crate::settings::ThemePref::System => match window.appearance() {
                 WindowAppearance::Dark | WindowAppearance::VibrantDark => Self::dark(),
                 _ => Self::light(),
@@ -438,6 +463,14 @@ pub fn kind_color(cat: crate::icons::Category, dark: bool) -> Hsla {
         Text => 0x7D8FB3,
         Other => 0x8E8E93,
     };
+    // Linux (issue 2): folders wear the desktop's accent (KDE, pywal, GNOME, or the one chosen in Settings), so they change with
+    // the theme instead of staying yellow
+    #[cfg(target_os = "linux")]
+    if matches!(cat, Folder) {
+        if let Some(a) = system_accent() {
+            return hex(if dark { a.light2() } else { a.dark1() });
+        }
+    }
     let mut h = hex(c);
     if !dark && matches!(cat, Folder) {
         h.l *= 0.92;

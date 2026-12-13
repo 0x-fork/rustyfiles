@@ -13,7 +13,7 @@ pub mod accent {
     pub const DEFAULT_ACCENT: u32 = 0x0078D4;
     static OVERRIDE: AtomicU32 = AtomicU32::new(u32::MAX);
 
-    #[derive(Debug, Clone, Copy)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct AccentPalette {
         pub shades: [u32; 7],
     }
@@ -33,7 +33,124 @@ pub mod accent {
         Some(AccentPalette { shades })
     }
 
-    pub fn system_palette() -> Option<AccentPalette> { Some(from_color(DEFAULT_ACCENT)) }
+    // The desktop's accent colour (issue 2): KDE's AccentColor, a pywal palette (the colour a riced Hyprland or Sway desktop is
+    // drawn in), GNOME's accent-color. Files are read at once; GNOME's setting needs `gsettings`, asked on a thread of its own so the
+    // first paint never waits for it (the next paint has it).
+    static GNOME: std::sync::OnceLock<(Option<u32>, Option<bool>)> = std::sync::OnceLock::new();
+    static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    fn home() -> std::path::PathBuf { std::env::var_os("HOME").map(Into::into).unwrap_or_default() }
+
+    fn rgb_of(text: &str) -> Option<u32> {
+        let p: Vec<u32> = text.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+        (p.len() >= 3).then(|| (p[0].min(255) << 16) | (p[1].min(255) << 8) | p[2].min(255))
+    }
+
+    fn kde_value(section: &str, key: &str) -> Option<String> {
+        kde_value_in(&std::fs::read_to_string(dirs::config_dir()?.join("kdeglobals")).ok()?, section, key)
+    }
+
+    /// A value of KDE's `kdeglobals` (an ini file).
+    fn kde_value_in(text: &str, section: &str, key: &str) -> Option<String> {
+        let mut inside = false;
+        for line in text.lines() {
+            let line = line.trim();
+            if line.starts_with('[') {
+                inside = line == format!("[{section}]");
+            } else if inside {
+                if let Some(v) = line.strip_prefix(key).and_then(|r| r.strip_prefix('=')) {
+                    return Some(v.to_string());
+                }
+            }
+        }
+        None
+    }
+
+    fn pywal() -> Option<(u32, bool)> {
+        pywal_in(&std::fs::read_to_string(home().join(".cache/wal/colors.json")).ok()?)
+    }
+
+    /// pywal's `colors.json`: its `color4` is the colour a pywal theme draws its accents in (bars, borders), and its background
+    /// says dark or light.
+    fn pywal_in(text: &str) -> Option<(u32, bool)> {
+        let v: serde_json::Value = serde_json::from_str(text).ok()?;
+        let accent = parse_hex(v["colors"]["color4"].as_str()?)?;
+        let bg = parse_hex(v["special"]["background"].as_str()?)?;
+        Some((accent, luminance(bg) < 0.5))
+    }
+
+    pub fn gnome_named(name: &str) -> Option<u32> {
+        Some(match name.trim().trim_matches('\'') {
+            "blue" => 0x3584E4,
+            "teal" => 0x2190A4,
+            "green" => 0x3A944A,
+            "yellow" => 0xC88800,
+            "orange" => 0xED5B00,
+            "red" => 0xE62D42,
+            "pink" => 0xD56199,
+            "purple" => 0x9141AC,
+            "slate" => 0x6F8396,
+            _ => return None,
+        })
+    }
+
+    fn gnome() -> (Option<u32>, Option<bool>) {
+        if let Some(v) = GNOME.get() {
+            return *v;
+        }
+        if !ASKED.swap(true, Ordering::Relaxed) {
+            std::thread::spawn(|| {
+                let ask = |key: &str| {
+                    std::process::Command::new("gsettings").args(["get", "org.gnome.desktop.interface", key]).stderr(std::process::Stdio::null()).output().ok()
+                        .filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                };
+                let accent = ask("accent-color").and_then(|n| gnome_named(&n));
+                let dark = ask("color-scheme").map(|s| s.contains("dark"));
+                let _ = GNOME.set((accent, dark));
+            });
+        }
+        (None, None)
+    }
+
+    fn luminance(c: u32) -> f32 {
+        let (r, g, b) = ((c >> 16) & 255, (c >> 8) & 255, c & 255);
+        (0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32) / 255.0
+    }
+
+    /// (accent, dark), read again at most every few seconds: the palette asks on every paint, and a changed wallpaper (pywal) or
+    /// desktop setting is followed soon enough
+    /// The desktop's colour as last read: (when, accent, dark, whether GNOME had answered).
+    static LAST: parking_lot::Mutex<Option<(std::time::Instant, Option<u32>, bool, bool)>> = parking_lot::Mutex::new(None);
+
+    /// Forgets the colour read last: the next look reads the desktop again (a new pywal palette was just written; without this
+    /// it showed only once the 3 s were over).
+    pub fn forget() { *LAST.lock() = None; }
+
+    fn desktop() -> (Option<u32>, bool) {
+        let mut last = LAST.lock();
+        let gnome_now = GNOME.get().is_some();
+        if let Some((at, a, d, had_gnome)) = *last {
+            if at.elapsed() < std::time::Duration::from_secs(3) && had_gnome == gnome_now {
+                return (a, d);
+            }
+        }
+        let accent = kde_value("General", "AccentColor").and_then(|v| rgb_of(&v)).or_else(|| pywal().map(|p| p.0)).or_else(|| gnome().0);
+        let dark = read_dark();
+        *last = Some((std::time::Instant::now(), accent, dark, GNOME.get().is_some()));
+        (accent, dark)
+    }
+
+    pub fn desktop_accent() -> Option<u32> { desktop().0 }
+
+    fn mix(c: u32, with: u32, t: f32) -> u32 {
+        let ch = |s: u32| -> u32 {
+            let (a, b) = (((c >> s) & 255) as f32, ((with >> s) & 255) as f32);
+            ((a + (b - a) * t).round() as u32).min(255) << s
+        };
+        ch(16) | ch(8) | ch(0)
+    }
+
+    pub fn system_palette() -> Option<AccentPalette> { Some(from_color(desktop_accent().unwrap_or(DEFAULT_ACCENT))) }
 
     pub fn set_override(color: Option<u32>) {
         OVERRIDE.store(color.unwrap_or(u32::MAX), Ordering::Relaxed);
@@ -45,11 +162,13 @@ pub mod accent {
     }
 
     pub fn palette() -> Option<AccentPalette> {
-        Some(from_color(override_color().unwrap_or(DEFAULT_ACCENT)))
+        Some(from_color(color()))
     }
 
+    /// Windows' seven accent shades (light 3, 2, 1, the colour, dark 1, 2, 3), made from one colour.
     pub fn from_color(base: u32) -> AccentPalette {
-        AccentPalette { shades: [base; 7] }
+        let w = 0xFFFFFF;
+        AccentPalette { shades: [mix(base, w, 0.60), mix(base, w, 0.40), mix(base, w, 0.20), base, mix(base, 0, 0.20), mix(base, 0, 0.40), mix(base, 0, 0.60)] }
     }
 
     pub fn parse_hex(text: &str) -> Option<u32> {
@@ -59,10 +178,54 @@ pub mod accent {
     }
 
     pub fn to_hex(color: u32) -> String { format!("#{:06X}", color & 0x00FF_FFFF) }
-    pub fn color() -> u32 { override_color().unwrap_or(DEFAULT_ACCENT) }
+    pub fn color() -> u32 { override_color().or_else(desktop_accent).unwrap_or(DEFAULT_ACCENT) }
     pub fn dark_from_value(light_theme: Option<u32>) -> bool { light_theme == Some(0) }
-    pub fn system_is_dark() -> bool { true }
-    pub fn apps_use_dark() -> bool { true }
+    /// KDE's window colour, a pywal background, GNOME's colour scheme, a GTK theme named dark; dark when nothing says.
+    pub fn system_is_dark() -> bool { desktop().1 }
+    fn read_dark() -> bool {
+        if let Some(bg) = kde_value("Colors:Window", "BackgroundNormal").and_then(|v| rgb_of(&v)) {
+            return luminance(bg) < 0.5;
+        }
+        if let Some((_, dark)) = pywal() {
+            return dark;
+        }
+        if let Some(dark) = gnome().1 {
+            return dark;
+        }
+        std::env::var("GTK_THEME").map_or(true, |t| t.to_ascii_lowercase().contains("dark"))
+    }
+    pub fn apps_use_dark() -> bool { system_is_dark() }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn kde_accent_and_window_colour_are_read() {
+            let text = "[General]\nAccentColor=61,174,233\n\n[Colors:Window]\nBackgroundNormal=32,35,38\n";
+            assert_eq!(kde_value_in(text, "General", "AccentColor").and_then(|v| rgb_of(&v)), Some(0x3DAEE9));
+            let bg = kde_value_in(text, "Colors:Window", "BackgroundNormal").and_then(|v| rgb_of(&v)).unwrap();
+            assert!(luminance(bg) < 0.5);
+            assert_eq!(kde_value_in(text, "Colors:View", "BackgroundNormal"), None);
+        }
+
+        #[test]
+        fn a_pywal_palette_gives_the_accent_and_dark() {
+            let text = r##"{"special": {"background": "#0b0d10", "foreground": "#c2c2c3"}, "colors": {"color0": "#0b0d10", "color4": "#3D5E85"}}"##;
+            assert_eq!(pywal_in(text), Some((0x3D5E85, true)));
+            assert_eq!(pywal_in("{}"), None);
+        }
+
+        #[test]
+        fn gnome_names_and_shades() {
+            assert_eq!(gnome_named("'purple'"), Some(0x9141AC));
+            assert_eq!(gnome_named("'nope'"), None);
+            let p = from_color(0x3D5E85);
+            assert_eq!(p.base(), 0x3D5E85);
+            // lighter shades before the colour, darker after it
+            assert!(luminance(p.light2()) > luminance(p.base()) && luminance(p.dark1()) < luminance(p.base()));
+        }
+    }
 }
 
 pub mod apppkg {
