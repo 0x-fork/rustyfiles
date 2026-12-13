@@ -8830,6 +8830,15 @@ impl Render for Workspace {
                 });
             }))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                // With a DirectLook preview on the screen, Ctrl+W closes the preview and keeps the tab; the next one closes the tab
+                // (issue 2292: DirectLook opens without the keyboard, so the key came here and closed the tab behind it)
+                if crate::folder_view::QUICK_LOOK_OPEN.load(std::sync::atomic::Ordering::Relaxed) {
+                    crate::look::ipc::send(crate::look::ipc::Msg::Close, false);
+                    crate::folder_view::QUICK_LOOK_OPEN.store(false, std::sync::atomic::Ordering::Relaxed);
+                    *LOOK_FOLLOWED.lock().unwrap() = None;
+                    cx.notify();
+                    return;
+                }
                 let i = this.active;
                 this.close_tab(i, window, cx)
             }))
