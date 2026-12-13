@@ -320,6 +320,7 @@ const SEARCH_WORDS: &[(&str, &str)] = &[
     ("Sağ tık menüsünde her zaman tüm komutlar", "right-click context menu missing commands shift create shortcut sağ tık eksik komut kısayol oluştur"),
     ("Animasyonlar", "animation motion effects reduce animasyon hareket efekt"),
     ("Hızlı dosya işlemleri", "copy move speed slow stuck engine kopyala taşı hız yavaş takılıyor motor"),
+    ("Başka yerden açılan klasörler", "new tab new window separate windows open folder tabs explorer win+e double click desktop yeni sekme yeni pencere ayrı pencere klasör aç sekmeler masaüstü"),
     ("Varsayılan dosya yöneticisi olarak ayarla", "default file explorer win+e replace explorer open folders varsayılan dosya gezgini explorer yerine"),
     ("Explorer'da açılan klasör pencereleri", "file explorer windows replace explorer catch dosya gezgini explorer yerine"),
     ("Windows kabuğu olarak rustyfiles (deneysel)", "shell explorer.exe replace explorer desktop taskbar start menu kabuk masaüstü görev çubuğu başlat"),
@@ -1233,6 +1234,7 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
                 // "How rustyfiles runs" stands above General's sub-pages: the choice people ask about most (`run_mode`)
                 if at.cat == nav::Cat::General {
                     cards.insert(0, run_mode_card(p, &s));
+                    cards.insert(1, launch_window_card(p, &s));
                 }
                 (cat_name.to_string(), cards)
             }
@@ -1589,6 +1591,24 @@ fn ask_shell_on(guard: std::path::PathBuf, window: &mut Window, cx: &mut App, th
     .detach();
 }
 
+/// Where a folder opened from outside goes (`launch_in_new_window`), under "How rustyfiles runs" at the top of General. It was a switch
+/// in the Tabs part ("Open folders from other programs in a new window") that people asking on Discord and GitHub could not find.
+fn launch_window_card(p: &Palette, s: &Settings) -> AnyElement {
+    card(
+        p,
+        L::AppWindow,
+        t!("Başka yerden açılan klasörler"),
+        Some(t!("Win+E, masaüstü, Explorer'ın yerine açılan klasörler ve diğer programlar: açık pencerede yeni bir sekmede ya da kendi penceresinde açılır.")),
+        dropdown(
+            "launch-newwin",
+            p,
+            s.launch_in_new_window,
+            vec![(false, t!("Yeni sekmede").to_string()), (true, t!("Yeni pencerede").to_string())],
+            |s, v| s.launch_in_new_window = v,
+        ),
+    )
+}
+
 /// The name of a mode of [`run_mode_card`].
 fn run_mode_name(m: crate::run_mode::Mode) -> &'static str {
     use crate::run_mode::Mode;
@@ -1939,13 +1959,6 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         t!("Ayarlar ve Geri Dönüşüm Kutusu yeni sekmede açılsın"),
         Some(t!("Açık klasör yerinde kalır. Giriş sayfasından ya da bu iki sayfadan birinden açılınca aynı sekmede açılırlar.")),
         sw("pages-new-tab", p, s.pages_in_new_tab, |s, v| s.pages_in_new_tab = v),
-    ));
-    v.push(card(
-        p,
-        L::AppWindow,
-        t!("Diğer programlardan açılan klasörler yeni pencerede açılsın"),
-        Some(t!("Win+E, masaüstü ya da başka bir program bir klasör açtığında açık pencerede yeni sekme yerine yeni bir pencere açılır.")),
-        sw("launch-newwin", p, s.launch_in_new_window, |s, v| s.launch_in_new_window = v),
     ));
     v.push(card(
         p,
@@ -5337,6 +5350,7 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     out.extend(vec![
         // (also at the top of General's own page, above its sub-pages; here the search finds it)
         run_mode_card(p, s),
+        launch_window_card(p, s),
         card(
             p,
             L::Power,

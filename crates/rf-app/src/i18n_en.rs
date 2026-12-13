@@ -1412,6 +1412,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Bu Windows sürümünde malzeme yalnızca ana pencereye uygulanır; menüler ve açılır pencereler düz kalır.", "On this version of Windows the material is for the main window only; menus and pop-ups stay plain."),
     ("Dock'taki arama kutusuna ya da simgesine tıklamak Başlat yerine HyperSearch'ü açar. Logo Başlat'ı yine açar.", "A click on the dock's search box or icon opens HyperSearch instead of Start. The logo still opens Start."),
     ("Diğer programlardan açılan klasörler yeni pencerede açılsın", "Open folders from other programs in a new window"),
+    ("Başka yerden açılan klasörler", "Folders opened from elsewhere"),
+    ("Win+E, masaüstü, Explorer'ın yerine açılan klasörler ve diğer programlar: açık pencerede yeni bir sekmede ya da kendi penceresinde açılır.", "Win+E, the desktop, folders opened in place of Explorer and other programs: they open in a new tab of the open window, or in a window of their own."),
     ("Win+E, masaüstü ya da başka bir program bir klasör açtığında açık pencerede yeni sekme yerine yeni bir pencere açılır.", "When Win+E, the desktop or another program opens a folder, it gets a new window instead of a new tab in the open window."),
     ("Kayıtlı oturumlar bu pencerede açılsın", "Open saved sessions in this window"),
     ("Sekme menüsünden açılan oturum, yeni pencere yerine bu penceredeki sekmelerin yerini alır (kapanan sekmeler Ctrl+Shift+T ile geri gelir).", "A session opened from the tab menu replaces this window's tabs instead of opening a new window (the closed tabs come back with Ctrl+Shift+T)."),
