@@ -2333,6 +2333,7 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
     super::gaps::on_settings(cx);
     super::bin_feed::on_settings(cx);
     super::band_backdrop::on_settings(cx);
+    super::hyperisland::on_settings(cx);
 }
 
 /// Does the pieces of work a [`Redo`] lists, in the order `Redo::steps` gives them (so what the dock does while a slider is dragged,
@@ -2639,6 +2640,8 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     super::corners::start(cx);
     // the room between the islands as a right-click target (nothing runs while the setting is off)
     super::gaps::on_settings(cx);
+    // HyperIsland (nothing runs while the setting is off)
+    super::hyperisland::on_settings(cx);
     // the Recycle Bin's icon follows the bin (nothing runs while the bin is hidden)
     super::bin_feed::on_settings(cx);
     // the thin dock first so `ThinHost` is ready before `band_backdrop::start` reads its state (issue 1065)
