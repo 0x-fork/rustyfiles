@@ -6645,6 +6645,16 @@ impl FolderView {
         v.into_iter().filter_map(|i| self.path_of(i).map(|p| (p, self.entries[i as usize].is_dir()))).collect()
     }
 
+    /// Home has no listing. Its selection is a recent item or a folder tile (issue 1737).
+    pub(crate) fn name_selection(&self, cx: &App) -> Vec<(PathBuf, bool)> {
+        if matches!(self.location(), Location::Home) {
+            let Some(path) = self.home_selected.clone() else { return Vec::new() };
+            let recent = self.places.read(cx).recent.iter().find(|r| r.target == path);
+            return vec![(path, recent.is_none_or(|r| r.is_dir))];
+        }
+        self.selection_with_kind()
+    }
+
     /// [`Self::selection_with_kind`] in the order the list shows the items, the upper one first (only what is shown: an item a
     /// filter hides is left out).
     pub fn selection_shown_with_kind(&self) -> Vec<(PathBuf, bool)> {
@@ -10928,6 +10938,8 @@ impl Render for FolderView {
             .on_action(cx.listener(|this, _: &DownloadFromLink, window, cx| this.download_from_link(window, cx)))
             .on_action(cx.listener(|this, _: &CopyPath, _, cx| this.copy_path(cx)))
             .on_action(cx.listener(|this, _: &CopyPathQuoted, _, cx| this.copy_path_with(true, cx)))
+            .on_action(cx.listener(|this, _: &CopyName, _, cx| this.copy_names(false, cx)))
+            .on_action(cx.listener(|this, _: &CopyNameWithoutExtension, _, cx| this.copy_names(true, cx)))
             .on_action(cx.listener(|this, _: &RotateRight, window, cx| this.rotate_selection(true, window, cx)))
             .on_action(cx.listener(|this, _: &RotateLeft, window, cx| this.rotate_selection(false, window, cx)))
             .on_action(cx.listener(|this, _: &Redo, _, cx| {
