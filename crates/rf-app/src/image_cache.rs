@@ -467,7 +467,7 @@ impl ImageCache {
     /// Icon at an explicit pixel size (e.g. Grid/Cards/Desktop tiles when content thumbnails are off).
     pub fn icon_sized(&mut self, dir: &Path, e: &Entry, size: u32, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
         // A configured theme folder outranks a pack, as it does in `thumbnail_as`.
-        if let Some(f) = crate::themes::icon_file(e.is_dir(), &e.ext, shell_own_picture(e)) {
+        if let Some(f) = crate::themes::icon_file(e.is_dir(), crate::icons::icon_ext(e), shell_own_picture(e)) {
             return self.theme_icon(f, size, cx);
         }
         match self.themed_picture_async(dir, e, false, size, cx) {
@@ -481,7 +481,8 @@ impl ImageCache {
 
     /// Shell (or theme-folder) icon, without any freedesktop-pack work.
     fn native_icon(&mut self, dir: &Path, e: &Entry, size: u32, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
-        if let Some(f) = crate::themes::icon_file(e.is_dir(), &e.ext, shell_own_picture(e)) {
+        let ext = crate::icons::icon_ext(e);
+        if let Some(f) = crate::themes::icon_file(e.is_dir(), ext, shell_own_picture(e)) {
             return self.theme_icon(f, size, cx);
         }
         // an SFTP item: its type's icon, from a local stand-in (its address is a web one to the shell: a globe, which went into the
@@ -500,9 +501,11 @@ impl ImageCache {
             let generation = FOLDER_ICON_GEN.load(std::sync::atomic::Ordering::Relaxed);
             key_of(&[&"path", &dir, &&*e.name, &e.modified_ms, &size, &generation])
         } else {
-            key_of(&[&"ext", &&*e.ext, &size])
+            key_of(&[&"ext", &ext, &size])
         };
-        let path = if remote { rf_win::thumbs::stand_in(e.is_dir(), &e.ext) } else { dir.join(&*e.name) };
+        // a split archive's part asks for the archive's icon, through a stand-in file of that type
+        let part = crate::icons::part_of_archive(e).is_some();
+        let path = if remote || part { rf_win::thumbs::stand_in(e.is_dir(), ext) } else { dir.join(&*e.name) };
         // Per-file icons (exe/lnk/…) are unbounded in number: keep them in the LRU too.
         let r = self.lookup(key, || Request::new(key, path, size, Kind::Icon), unique);
         self.evict_over_budget();
@@ -854,8 +857,9 @@ impl ImageCache {
             }
         }
         // The theme folder's picture for what has no content picture (a folder too: the theme's folder wins over its preview).
+        let ext = crate::icons::icon_ext(e);
         if !crate::icons::has_sure_thumbnail(e)
-            && let Some(f) = crate::themes::icon_file(e.is_dir(), &e.ext, shell_own_picture(e))
+            && let Some(f) = crate::themes::icon_file(e.is_dir(), ext, shell_own_picture(e))
         {
             return self.theme_icon(f, size, cx);
         }
@@ -886,9 +890,10 @@ impl ImageCache {
         } else if e.is_dir() {
             key_of(&[&"dirL", &key_size])
         } else {
-            key_of(&[&"extL", &&*e.ext, &key_size])
+            key_of(&[&"extL", &ext, &key_size])
         };
-        let path = if sftp { rf_win::thumbs::stand_in(e.is_dir(), &e.ext) } else { dir.join(&*e.name) };
+        let part = crate::icons::part_of_archive(e).is_some();
+        let path = if sftp || part { rf_win::thumbs::stand_in(e.is_dir(), ext) } else { dir.join(&*e.name) };
         let kind = if wants_thumb { Kind::Thumbnail } else { Kind::Icon };
         // every per-file picture (an exe's or a shortcut's icon too) is in the LRU, or browsing
         // folders of programs would keep them all until the app closes
@@ -922,9 +927,10 @@ impl ImageCache {
         } else if e.is_dir() {
             key_of(&[&"winIconDir", &key_size])
         } else {
-            key_of(&[&"winIconExt", &&*e.ext, &key_size])
+            key_of(&[&"winIconExt", &crate::icons::icon_ext(e), &key_size])
         };
-        let path = if sftp { rf_win::thumbs::stand_in(e.is_dir(), &e.ext) } else { dir.join(&*e.name) };
+        let part = crate::icons::part_of_archive(e).is_some();
+        let path = if sftp || part { rf_win::thumbs::stand_in(e.is_dir(), crate::icons::icon_ext(e)) } else { dir.join(&*e.name) };
         let r = self.lookup(key, || Request::new(key, path, size, Kind::Icon), own);
         if own {
             self.evict_over_budget();

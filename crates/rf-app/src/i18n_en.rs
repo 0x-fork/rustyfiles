@@ -154,6 +154,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Metin Belgesi", "Text Document"),
     ("PDF Belgesi", "PDF Document"),
     ("Sıkıştırılmış (zip) klasör", "Compressed (zipped) folder"),
+    ("arşiv parçası", "archive part"),
     ("Dosyası", "File"),
     ("Yeni klasör\tCtrl+Shift+N", "New folder\tCtrl+Shift+N"),
     ("Yapıştır\tCtrl+V", "Paste\tCtrl+V"),

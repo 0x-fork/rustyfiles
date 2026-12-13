@@ -7179,12 +7179,16 @@ impl FolderView {
         }
         let Some(path) = self.path_of(ei) else { return };
         let e = &self.entries[ei as usize];
+        // a later part of a split archive opens the whole archive, from its first part when that is listed here too
+        let first = crate::archive_view::first_part(&path)
+            .filter(|f| f.file_name().and_then(|n| n.to_str()).is_some_and(|n| self.entries.iter().any(|x| *x.name == *n)));
         // (in an Open dialog an archive is a file to hand to the program, as in Explorer's: issue 283, a zip picked to upload
         // somewhere opened as a folder instead)
         let browse = !e.is_dir()
             && !self.picking
             && cx.global::<crate::settings::Settings>().browse_archives
-            && crate::archive_view::is_browsable(&path);
+            && crate::archive_view::is_browsable(first.as_deref().unwrap_or(&path));
+        let path = if browse { first.unwrap_or(path) } else { path };
         // an archive goes where the setting says (its own tab or window, or here as a folder)
         let archive_to = if e.is_dir() { crate::settings::ArchiveOpen::Here } else { cx.global::<crate::settings::Settings>().archives_open_in };
         if browse && archive_to == crate::settings::ArchiveOpen::NewWindow {
