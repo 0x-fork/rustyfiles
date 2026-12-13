@@ -713,6 +713,35 @@ fn icon_button(id: &'static str, icon: L, pal: Palette, k: f32) -> impl IntoElem
         .child(Icon::new(icon).size(px(STATUS_GLYPH * k)).text_color(pal.text().hsla()))
 }
 
+/// The network button. A Wi-Fi signal of fewer than full bars is drawn over the whole symbol in a faint tone, as Windows' taskbar
+/// does: the symbols of fewer bars have no top arcs, so alone they sat low in the button beside the others, and read as a weak
+/// signal even at two bars of three (#2376).
+fn network_button(icon: L, pal: Palette, k: f32) -> gpui::AnyElement {
+    if !matches!(icon, L::WifiZero | L::WifiLow | L::WifiHigh) {
+        return icon_button("dock-network", icon, pal, k).into_any_element();
+    }
+    let (hover, pressed) = (pal.hover_fill().hsla(), pal.press_plate().hsla());
+    let glyph = px(STATUS_GLYPH * k);
+    div()
+        .id("dock-network")
+        .size(px(plan::BUTTON * k))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(8. * k))
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .active(move |s| s.bg(pressed))
+        .child(
+            div()
+                .relative()
+                .size(glyph)
+                .child(Icon::new(L::Wifi).size(glyph).text_color(pal.text().hsla().opacity(0.3)))
+                .child(div().absolute().top_0().left_0().child(Icon::new(icon).size(glyph).text_color(pal.text().hsla()))),
+        )
+        .into_any_element()
+}
+
 /// The battery button: its symbol alone, or (`dock_battery_level`) a smaller symbol over the percentage, both coloured when the
 /// battery charges or runs low (see `cc_model::battery_tone`). The same 32 px square either way, so the island keeps its width.
 fn battery_button(cx: &App, pal: Palette, k: f32) -> gpui::AnyElement {
@@ -1064,7 +1093,7 @@ impl Render for RightIsland {
                     // (nothing to type in: a cross drawn as the other symbols are, as Windows' taskbar draws its own, not the letter)
                     Status::ImeMode if self.ime_off() => icon_button("dock-ime-mode", L::X, pal, k).into_any_element(),
                     Status::ImeMode => lang_button("dock-ime-mode", &self.lang.ime, pal, k),
-                    Status::Network => icon_button("dock-network", network_icon, pal, k).into_any_element(),
+                    Status::Network => network_button(network_icon, pal, k),
                     Status::Volume => icon_button("dock-volume", volume_icon, pal, k).into_any_element(),
                     Status::Battery => battery_button(cx, pal, k),
                 };
