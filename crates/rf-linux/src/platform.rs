@@ -1849,13 +1849,17 @@ pub mod thumbs {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Kind { Icon, Thumbnail, ThumbnailOnly }
 
-    pub fn has_provider(_ext: &str) -> bool { false }
+    pub fn has_provider(ext: &str) -> bool { crate::thumbnails::has_provider(ext) }
     pub fn keep_gdiplus_alive() {}
     pub fn folder_has_own_icon(_attrs: u32) -> bool { false }
     pub fn has_unique_icon(_ext: &str) -> bool { false }
-    pub fn picture_only(_path: &Path, _size: u32) -> Option<Bgra> { None }
-    pub fn get_image(_path: &Path, _size: u32, _kind: Kind) -> anyhow::Result<Bgra> {
-        anyhow::bail!("thumbnails not implemented on Linux yet")
+    pub fn picture_only(path: &Path, size: u32) -> Option<Bgra> { crate::thumbnails::thumbnail(path, size) }
+    pub fn get_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
+        // (a file type's icon is the app's own on Linux, from its icon set: only a file's own picture is made here)
+        if kind == Kind::Icon {
+            anyhow::bail!("no file icons from the system on Linux");
+        }
+        crate::thumbnails::thumbnail(path, size).ok_or_else(|| anyhow::anyhow!("no thumbnail"))
     }
 
     #[derive(Clone)]
@@ -1883,11 +1887,85 @@ pub mod thumbs {
         pub urgent: bool,
     }
 
-    pub struct ThumbPool;
+    type Queue = Arc<(parking_lot::Mutex<Vec<(Request, std::time::Instant)>>, parking_lot::Condvar)>;
+
+    /// Workers for thumbnails. The newest requests go first (they are the rows the user looks at now), an `urgent` one (the
+    /// preview of the file just selected) before them all; the workers run at a lower priority (nice 10), so a folder of large
+    /// pictures never slows the window down.
+    pub struct ThumbPool {
+        queue: Queue,
+        on_done: Arc<dyn Fn(Response) + Send + Sync>,
+    }
+
+    /// Requests waiting past this many: the oldest half (scrolled away) is dropped and told, to be asked again when seen.
+    const BACKLOG: usize = 512;
+
     impl ThumbPool {
-        pub fn new(_workers: usize, _on_done: impl Fn(Response) + Send + Sync + 'static) -> Self { Self }
-        pub fn request(&self, _req: Request) {}
-        pub fn clear(&self) {}
+        pub fn new(workers: usize, on_done: impl Fn(Response) + Send + Sync + 'static) -> Self {
+            let queue: Queue = Arc::new(Default::default());
+            let on_done: Arc<dyn Fn(Response) + Send + Sync> = Arc::new(on_done);
+            for i in 0..workers.max(1) {
+                let (queue, on_done) = (queue.clone(), on_done.clone());
+                let _ = std::thread::Builder::new().name(format!("rf-thumb-{i}")).spawn(move || {
+                    unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10) };
+                    loop {
+                        let (req, queued) = {
+                            let mut q = queue.0.lock();
+                            loop {
+                                if let Some(i) = q.iter().rposition(|(r, _)| r.urgent) {
+                                    break q.remove(i);
+                                }
+                                if let Some(x) = q.pop() {
+                                    break x;
+                                }
+                                queue.1.wait(&mut q);
+                            }
+                        };
+                        let started = std::time::Instant::now();
+                        let image = get_image(&req.path, req.fit.unwrap_or(req.size), req.kind).ok().map(Arc::new);
+                        on_done(Response { key: req.key, image, dropped: false, waited: started - queued, took: started.elapsed(), urgent: req.urgent });
+                    }
+                });
+            }
+            Self { queue, on_done }
+        }
+        pub fn request(&self, req: Request) {
+            let mut q = self.queue.0.lock();
+            let dropped: Vec<(Request, std::time::Instant)> = if q.len() >= BACKLOG { q.drain(0..BACKLOG / 2).collect() } else { Vec::new() };
+            q.push((req, std::time::Instant::now()));
+            drop(q);
+            self.queue.1.notify_one();
+            for (d, at) in dropped {
+                (self.on_done)(Response { key: d.key, image: None, dropped: true, waited: at.elapsed(), took: Duration::ZERO, urgent: d.urgent });
+            }
+        }
+        pub fn clear(&self) { self.queue.0.lock().clear(); }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_pool_answers_every_request() {
+            let d = std::env::temp_dir().join(format!("rf-thumbpool-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).unwrap();
+            let p = d.join("a.txt-not-a-picture");
+            std::fs::write(&p, b"x").unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let tx = parking_lot::Mutex::new(tx);
+            let pool = ThumbPool::new(2, move |r| {
+                let _ = tx.lock().send(r.key);
+            });
+            for k in 0..5 {
+                pool.request(Request::new(k, p.clone(), 96, Kind::Thumbnail));
+            }
+            let mut got: Vec<u64> = (0..5).map(|_| rx.recv_timeout(Duration::from_secs(5)).unwrap()).collect();
+            got.sort();
+            assert_eq!(got, vec![0, 1, 2, 3, 4]);
+            let _ = std::fs::remove_dir_all(&d);
+        }
     }
 }
 

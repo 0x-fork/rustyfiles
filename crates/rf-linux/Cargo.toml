@@ -13,7 +13,9 @@ log.workspace = true
 dirs.workspace = true
 parking_lot.workspace = true
 chrono.workspace = true
-image.workspace = true
+image = { workspace = true, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff", "qoi"] }
+png = "0.18"
+md-5.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 libc.workspace = true

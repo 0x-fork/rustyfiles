@@ -9,6 +9,7 @@
 mod ops;
 pub mod platform;
 mod stubs;
+mod thumbnails;
 
 pub use platform::*;
 pub use stubs::*;
