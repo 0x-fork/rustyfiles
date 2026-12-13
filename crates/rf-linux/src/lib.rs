@@ -6,6 +6,7 @@
 
 #![cfg(target_os = "linux")]
 
+mod devices;
 pub mod platform;
 mod stubs;
 
