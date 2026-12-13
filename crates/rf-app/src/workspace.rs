@@ -1913,7 +1913,7 @@ impl Workspace {
     }
 
     /// A folder opened in a new tab from outside the file list (the sidebar, the folder tree, the address bar, a bookmark), by a
-    /// middle click or Ctrl+click: in front or behind as Settings › General › "Always switch to a newly opened tab" says, the
+    /// middle click or Ctrl+click: in front or behind as Settings › General › "Always switch to a folder opened in a new tab" says, the
     /// same as from the list; `shift` turns it round for this one click, as in browsers.
     pub(crate) fn open_tab_as_set(&mut self, loc: Location, shift: bool, window: &mut Window, cx: &mut Context<Self>) {
         let keep = self.active;
