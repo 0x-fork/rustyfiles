@@ -2500,6 +2500,9 @@ mod tests {
 
     #[test]
     fn cancel_breaks_the_archive_pause_hold() {
+        use super::wait_while_paused;
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
         let paused = Arc::new(AtomicBool::new(true));
         let cancel = Arc::new(AtomicBool::new(false));
         let (p, c) = (paused.clone(), cancel.clone());
