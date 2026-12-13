@@ -808,20 +808,23 @@ pub(super) fn on_message_loop(cx: &App, job: impl FnOnce() + 'static) {
         .detach();
 }
 
-/// An island view reports that its contents need another width (logical px): the islands are placed again.
-pub fn set_width(mon: MonId, kind: Kind, width: f32, cx: &mut App) {
-    let Some(host) = host_mut(cx) else { return };
-    let Some(dock) = host.dock_mut(mon) else { return };
+/// An island view reports that its contents need another width (logical px): the islands are placed again. False when the width was
+/// not taken: this monitor's dock is not in the host yet (an island is made before its dock is, `make_islands`), so the island must
+/// not remember it as sent (issue 2192).
+pub fn set_width(mon: MonId, kind: Kind, width: f32, cx: &mut App) -> bool {
+    let Some(host) = host_mut(cx) else { return false };
+    let Some(dock) = host.dock_mut(mon) else { return false };
     let slot = match kind {
         Kind::Left => &mut dock.widths.left,
         Kind::Middle => &mut dock.widths.middle,
         Kind::Right => &mut dock.widths.right,
     };
     if (*slot - width).abs() < 0.5 {
-        return;
+        return true;
     }
     *slot = width;
     request_layout(cx);
+    true
 }
 
 /// What the system is told about one island's window for a layout: where it is, and which part of it takes the pointer (`None`: the

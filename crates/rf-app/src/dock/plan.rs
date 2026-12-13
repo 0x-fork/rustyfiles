@@ -130,6 +130,14 @@ pub fn left_width_secondary(search: rf_win::dock::monitors::Search) -> f32 {
     }
 }
 
+/// The width an island remembers as its last reported one after asking the host for `wanted`: the new one only when the host took
+/// it. An island is made before the host holds its dock (`make_islands` runs before `cx.set_global`), so that first width is dropped;
+/// remembering it anyway left the dock at the width guessed before the island existed, and the island never asked again because the
+/// two agreed (issue 2192: the Start island on the right edge stayed 276 units long instead of 88).
+pub fn remembered_width(reported: f32, wanted: f32, taken: bool) -> f32 {
+    if taken { wanted } else { reported }
+}
+
 /// "Start only on the main screen" (`Settings::dock_start_main_only`, issue 907), as the dock process runs it (set from the settings
 /// by the host, like the search's mode).
 static START_MAIN_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -409,6 +417,17 @@ pub fn initial(name: &str) -> String {
 mod tests {
     use super::*;
     use rf_win::dock::hover::slot_spans;
+
+    /// The islands are made before the host holds their dock, so the first width an island asks for is dropped. It must not be
+    /// remembered as sent: the next frame has to ask again with the width the vertical edge really needs (issue 2192).
+    #[test]
+    fn a_width_the_host_did_not_take_is_asked_for_again() {
+        // the Start island on the right edge: 88 units, not the 276 of the horizontal row it is not
+        assert_eq!(remembered_width(276.0, 88.0, false), 276.0);
+        assert_eq!(remembered_width(276.0, 88.0, true), 88.0);
+        // once taken, the same width is not asked for again
+        assert_eq!(remembered_width(88.0, 88.0, true), 88.0);
+    }
 
     #[test]
     fn an_icon_sliding_by_parts_of_a_pixel_keeps_its_side_and_a_growing_one_never_shrinks() {
