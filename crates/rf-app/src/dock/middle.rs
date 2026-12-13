@@ -570,7 +570,12 @@ impl MiddleIsland {
             cx.notify();
         }
         // With the magnification off nothing here changes what is drawn: no frame, no animation, no look at the animations setting.
+        // A bell left in from before the setting changed still needs one frame at rest (issue 2431).
         if strength == magnify::Strength::Off {
+            if self.presence.is_in() {
+                self.presence.leave(self.now_ms());
+                cx.notify();
+            }
             return;
         }
         // The magnification was made stronger since the icons were asked for (the setting is read here, not watched): their biggest
