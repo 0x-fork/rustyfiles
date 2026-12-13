@@ -1980,7 +1980,15 @@ fn autohide_step(cx: &mut App) -> bool {
         let r = layout::edge_axes(r, edge);
         let (x, y) = if edge == DockEdge::Right { (y, x) } else { (x, y) };
         let in_x = x >= r.left && x < r.right;
-        let (at_edge, near, kept) = (in_x && y >= r.bottom - 2, in_x && y >= r.bottom - band - 16, busy && id == active);
+        // (the inward coordinate must still be inside this monitor: on stacked monitors a bare
+        // `y >= bottom - band` also matches every point of the next monitor below, so the upper
+        // dock would think the pointer is at its own edge while the user works underneath it)
+        let in_y = y < r.bottom;
+        let (at_edge, near, kept) = (
+            in_x && in_y && y >= r.bottom - 2,
+            in_x && in_y && y >= r.bottom - band - 16,
+            busy && id == active,
+        );
         if !d.tucked && (near || kept) {
             d.inside_at = Some(now);
         }
