@@ -204,6 +204,10 @@ pub struct Workspace {
     addr_sel: Option<usize>,
     _addr_task: Option<Task<()>>,
     search: Entity<InputState>,
+    /// The highlighted row of the previous-searches list under the empty search box (the searches,
+    /// then the clear row last): the arrow keys move it and Enter takes it, as with the address
+    /// completions above. It was mouse-only, so the list could not be walked from the keyboard.
+    search_hist_sel: Option<usize>,
     /// Files' "Filter by" strip under the command bar (name filter for this folder).
     filter_bar: bool,
     // Enter targets the arrow-selected result rather than the first result in this filter session.
@@ -1069,6 +1073,38 @@ fn remember_search(history: &mut Vec<String>, q: &str) {
     history.truncate(10);
 }
 
+/// Where an arrow key lands in the previous-searches list (`rows` counts the clear row at the end):
+/// down from no highlight is the first search, up from none is the clear row, and both wrap round,
+/// the way the address completions walk.
+fn search_history_step(sel: Option<usize>, rows: usize, down: bool) -> Option<usize> {
+    if rows == 0 {
+        return None;
+    }
+    Some(match (sel, down) {
+        (None, true) => 0,
+        (None, false) => rows - 1,
+        (Some(i), true) => (i + 1) % rows,
+        (Some(i), false) => (i + rows - 1) % rows,
+    })
+}
+
+#[cfg(test)]
+mod search_history_tests {
+    use super::search_history_step;
+
+    #[test]
+    fn the_arrow_keys_walk_the_previous_searches_and_wrap() {
+        // three searches and the clear row
+        assert_eq!(search_history_step(None, 4, true), Some(0), "down starts at the first search");
+        assert_eq!(search_history_step(None, 4, false), Some(3), "up starts at the clear row");
+        assert_eq!(search_history_step(Some(0), 4, true), Some(1));
+        assert_eq!(search_history_step(Some(3), 4, true), Some(0), "down past the clear row wraps to the top");
+        assert_eq!(search_history_step(Some(0), 4, false), Some(3), "up past the first search wraps to the clear row");
+        assert_eq!(search_history_step(Some(2), 4, false), Some(1));
+        assert_eq!(search_history_step(None, 0, true), None, "no list, no highlight");
+    }
+}
+
 /// The pages a window keeps in one tab: asked for again, the tab that shows them comes to the front (issues 281, 300, 1412).
 fn one_tab_per_window(loc: &Location) -> bool {
     matches!(loc, Location::Settings | Location::RecycleBin | Location::Downloads)
@@ -1268,12 +1304,34 @@ impl Workspace {
         }));
         subs.push(cx.subscribe_in(&search, window, |this, input, ev: &InputEvent, window, cx| {
             if let InputEvent::PressEnter { .. } = ev {
+                // Enter on a highlighted previous search runs it again; on the clear row under
+                // them it clears the list, as a click on either does.
+                if input.read(cx).value().trim().is_empty()
+                    && let Some(i) = this.search_hist_sel.take()
+                {
+                    let history = cx.global::<crate::settings::Settings>().search_history.clone();
+                    match history.get(i) {
+                        Some(q) => {
+                            let q = q.clone();
+                            this.search.update(cx, |s, cx| s.set_value(q.clone(), window, cx));
+                            this.run_search(q, window, cx);
+                        }
+                        None if i == history.len() && !history.is_empty() => {
+                            crate::settings::update(cx, |s| s.search_history.clear());
+                            cx.notify();
+                        }
+                        None => {}
+                    }
+                    return;
+                }
                 // Enter: search this folder and all subfolders.
                 let q = input.read(cx).value().trim().to_string();
                 this.run_search(q, window, cx);
                 return;
             }
             if let InputEvent::Change = ev {
+                // typing takes the list away, so its highlight goes with it
+                this.search_hist_sel = None;
                 let q = input.read(cx).value().to_string();
                 if let Some(tab) = this.tabs.get(this.active).map(|t| t.view().clone()) {
                     tab.update(cx, |v, cx| v.set_query(q, cx));
@@ -1283,6 +1341,7 @@ impl Workspace {
             if let InputEvent::Blur = ev {
                 if this.search_mode && !crate::fluent_menu::is_open(cx) {
                     this.search_mode = false;
+                    this.search_hist_sel = None;
                     cx.notify();
                 }
             }
@@ -1420,6 +1479,7 @@ impl Workspace {
             addr_sel: None,
             _addr_task: None,
             search,
+            search_hist_sel: None,
             filter_bar: false,
             filter_arrow_used: false,
             filter_input,
@@ -3227,6 +3287,31 @@ impl Workspace {
         }
     }
 
+    /// Up/Down walk the previous-searches list under the empty search box (the clear row is its
+    /// last row); Enter then takes the highlighted row. The list answered clicks only, so after
+    /// opening search the arrows did nothing in it.
+    fn search_history_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
+        if !self.search_mode || !self.search.read(cx).value().trim().is_empty() {
+            return;
+        }
+        let down = match ev.keystroke.key.as_str() {
+            "down" => true,
+            "up" => false,
+            _ => return,
+        };
+        // a modified arrow is the input's (or a shortcut's), not the list's
+        if ev.keystroke.modifiers.modified() || ev.keystroke.modifiers.shift {
+            return;
+        }
+        let history = cx.global::<crate::settings::Settings>().search_history.len();
+        if history == 0 {
+            return;
+        }
+        self.search_hist_sel = search_history_step(self.search_hist_sel, history + 1, down);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     /// Searches the active tab's folder and its subfolders for `q`, and remembers the search.
     fn run_search(&mut self, q: String, window: &mut Window, cx: &mut Context<Self>) {
         // (a page that is no folder, Home: every indexed drive, the empty root; it searched nothing at all before, issue 377)
@@ -3247,7 +3332,7 @@ impl Workspace {
         self.focus_active(window, cx);
     }
 
-    /// Under the empty search box: the searches run before (a click runs one again).
+    /// Under the empty search box: the searches run before (a click, or the arrows and Enter, run one again).
     fn render_search_history(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.search_mode || !self.search.read(cx).value().trim().is_empty() {
             return None;
@@ -3256,12 +3341,14 @@ impl Workspace {
         if history.is_empty() {
             return None;
         }
+        let clear_sel = self.search_hist_sel == Some(history.len());
         let mut list = v_flex().absolute().top(px(38.)).left_0().right_0().py_1().rounded(theme::RADIUS).bg(p.card_bg).border_1().border_color(p.border).shadow_lg();
         let row = |id: ElementId| h_flex().id(id).mx_1().px_2().h(px(28.)).gap_2().items_center().rounded(theme::RADIUS_SM).text_sm().hover(|s| s.bg(p.hover)).cursor_pointer();
         for (i, q) in history.into_iter().enumerate() {
             let query = q.clone();
             list = list.child(
                 row(("search-hist", i).into())
+                    .when(self.search_hist_sel == Some(i), |d| d.bg(p.selection))
                     .child(Icon::new(L::Clock).size(px(14.)).text_color(p.text_secondary))
                     .child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().child(q))
                     .on_mouse_down(
@@ -3277,13 +3364,15 @@ impl Workspace {
         }
         list = list.child(
             row("search-hist-clear".into())
+                .when(clear_sel, |d| d.bg(p.selection))
                 .text_color(p.text_secondary)
                 .child(Icon::new(L::Trash).size(px(14.)))
                 .child(t!("Önceki aramaları temizle"))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|_, _, _, cx| {
+                    cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
+                        this.search_hist_sel = None;
                         crate::settings::update(cx, |s| s.search_history.clear());
                         cx.notify();
                     }),
@@ -4744,10 +4833,11 @@ impl Workspace {
                 }
                 if this.search_mode {
                     crate::rtl::handle_key_down(&this.search, ev, cx);
-                } else if this.editing_address {
-                    crate::rtl::handle_key_down(&this.address, ev, cx);
-                }
-                if !this.search_mode {
+                    this.search_history_key(ev, cx);
+                } else {
+                    if this.editing_address {
+                        crate::rtl::handle_key_down(&this.address, ev, cx);
+                    }
                     this.address_key(ev, window, cx)
                 }
             }))
@@ -4827,6 +4917,7 @@ impl Workspace {
 
     fn enter_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search_mode = true;
+        self.search_hist_sel = None;
         self.finish_address_edit();
         // an active search keeps its scope: a search that runs everywhere searches everywhere until it says otherwise
         self.search_everywhere = matches!(self.active_tab().read(cx).location(), Location::Search { root, .. } if root.as_os_str().is_empty())
@@ -4840,6 +4931,7 @@ impl Workspace {
 
     fn exit_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search_mode = false;
+        self.search_hist_sel = None;
         self.search.update(cx, |s, cx| s.set_value("", window, cx));
         if let Some(tab) = self.tabs.get(self.active).map(|t| t.view().clone()) {
             tab.update(cx, |v, cx| {
