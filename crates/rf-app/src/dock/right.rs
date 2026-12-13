@@ -939,6 +939,8 @@ impl RightIsland {
             return;
         }
         let after = volume_after_notches(now.volume, notches);
+        // (the user's own change: HyperIsland shows it, as it does for the volume keys)
+        super::hyperisland::sources::note_user_change();
         rf_win::sysstatus::audio::set_volume(after);
         cx.stop_propagation();
         // the tip above the symbol says the new level at once (the snapshot may not have it yet)

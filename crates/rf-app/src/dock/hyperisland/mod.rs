@@ -12,6 +12,7 @@
 //! WHAT RUNS. Nothing while nothing is shown: one timer is set to the model's next deadline while something is, and the window is
 //! hidden (not destroyed) when the last activity is over. Turning the switch off closes the window and lets go of everything.
 
+pub(crate) mod sources;
 mod view;
 
 use std::time::Duration;
@@ -50,6 +51,8 @@ struct Hyper {
     closing: bool,
     timer: Option<Task<()>>,
     hide: Option<Task<()>>,
+    /// The alerts' sources (dropped with HyperIsland: nothing is watched while it is off).
+    _sources: Option<sources::Sources>,
 }
 
 impl Global for Hyper {}
@@ -81,7 +84,11 @@ fn start(cx: &mut App) {
     };
     let hwnd = window.read_with(cx, |v, _| v.hwnd()).unwrap_or(0);
     grow_host::set_hyper_hooks(Some(HyperHooks { redraw, place_again: refresh }), cx);
-    cx.set_global(Hyper { window, hwnd, model: Island::new(), shown: false, closing: false, timer: None, hide: None });
+    cx.set_global(Hyper { window, hwnd, model: Island::new(), shown: false, closing: false, timer: None, hide: None, _sources: None });
+    let started = sources::start(cx);
+    if let Some(h) = hyper_mut(cx) {
+        h._sources = Some(started);
+    }
     log::info!("hyperisland: started");
 }
 
