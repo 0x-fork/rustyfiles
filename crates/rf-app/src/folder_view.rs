@@ -5850,6 +5850,9 @@ impl FolderView {
             self.clear_reselect();
             self.col_carry = None;
             self.navigate(Location::Path(pick.target), cx);
+        } else if !is_lnk(&pick.target) {
+            // The first click made this column current. Photos needs its order just as in the main list (issue 2098).
+            open_in_background_sorted(pick.target, self.sort.key, self.sort.dir == SortDir::Asc, cx);
         } else {
             // (a shortcut to a folder opens that folder here, as in the list: a user on Discord, 2026-11-20)
             let view = cx.entity();
@@ -7303,7 +7306,8 @@ impl FolderView {
                 }
             }
             if !plain.is_empty() {
-                std::thread::spawn(move || rf_win::openrules::open_many(plain));
+                let sort = self.sort;
+                std::thread::spawn(move || rf_win::openrules::open_many(plain, sort));
             }
             crate::archive_view::open_items(cx, in_archive);
             for dir in folders {
