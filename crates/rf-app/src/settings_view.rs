@@ -4458,16 +4458,16 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     v
 }
 
-fn actions(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
+/// The shortcut editor's grid: every command with its keys.
+/// `capturing`: the command waiting for new keys. `user_keys`: the user's own keys of a command, in GPUI syntax.
+fn shortcut_grid(p: &Palette, entries: Vec<(&'static str, &'static str, String)>, capturing: Option<&str>, user_keys: &dyn Fn(&str) -> Option<String>) -> Div {
+    let conflicts = crate::keymap_editor::conflicts(&entries, user_keys);
     let mut grid = div().px_4().py_3().flex().flex_wrap().gap_x_6().gap_y_0p5();
-    let capturing = crate::keymap_editor::capturing(cx);
-    let entries = crate::command_palette::shortcut_entries();
-    let conflicts = crate::keymap_editor::conflicts(&entries, &|a| crate::keymap_editor::custom_keys(a, cx));
     for (i, (label, keys, action)) in entries.into_iter().enumerate() {
-        let custom = crate::keymap_editor::custom_keys(&action, cx);
+        let custom = user_keys(&action);
         // another command has the same keys: both are marked, hovering says which
         let clash = conflicts.get(&action).map(|other| format!("{} {}", t!("Aynı kısayol:"), crate::i18n::t(other)));
-        let waiting = capturing.as_deref() == Some(action.as_str());
+        let waiting = capturing == Some(action.as_str());
         let shown: SharedString = if waiting {
             t!("Tuşlara basın…").into()
         } else if let Some(k) = &custom {
@@ -4477,10 +4477,14 @@ fn actions(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         } else {
             keys.into()
         };
+        // the search finds the command by its name and by its keys (issue 2186: these rows are not made by the card
+        // builders, so nothing else put them in the index)
+        let named = crate::i18n::t(label);
+        let named_keys = custom.as_deref().map(crate::keymap_editor::pretty).unwrap_or_else(|| keys.to_string());
+        note_setting(named, (!named_keys.is_empty()).then_some(named_keys.as_str()));
         let act = action.clone();
         let reset_act = action.clone();
-        grid = grid.child(
-            h_flex()
+        let row = h_flex()
                 .id(("kb", i))
                 .w(px(380.))
                 .h(px(32.))
@@ -4496,7 +4500,7 @@ fn actions(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                     crate::keymap_editor::start(act.clone(), cx);
                     window.refresh();
                 })
-                .child(crate::i18n::t(label))
+                .child(named)
                 .child(
                     h_flex()
                         .id(("kb-keys", i))
@@ -4540,9 +4544,16 @@ fn actions(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                                     }),
                             )
                         }),
-                ),
-        );
+                );
+        grid = grid.child(found_mark(named, p, row));
     }
+    grid
+}
+
+fn actions(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
+    let capturing = crate::keymap_editor::capturing(cx);
+    let entries = crate::command_palette::shortcut_entries();
+    let grid = shortcut_grid(p, entries, capturing.as_deref(), &|a| crate::keymap_editor::custom_keys(a, cx));
     vec![
         card(
             p,
@@ -6513,6 +6524,21 @@ mod search_tests {
             assert!(city + 2 < titles.len(), "the page goes on after the card: {titles:?}");
             assert_eq!(titles.iter().filter(|t| *t == "Konumumu kullan").count(), 1);
         });
+    }
+
+    /// Issue 2186: the shortcut editor's rows are made by hand, not by the card builders, so the search index never held
+    /// them. Every command is found by its name and by its keys, and opens the keyboard page.
+    #[test]
+    fn the_shortcut_editor_commands_are_found_by_their_name_and_keys() {
+        crate::i18n::set(crate::i18n::Lang::Tr);
+        COLLECT.with(|c| *c.borrow_mut() = Some(Vec::new()));
+        COLLECT_AT.with(|a| a.set((Sub::Shortcuts, None)));
+        let _ = super::shortcut_grid(&Palette::light(), crate::command_palette::shortcut_entries(), None, &|_: &str| None);
+        let all = COLLECT.with(|c| c.borrow_mut().take()).unwrap_or_default();
+        let titles = |q: &str| matching(all.clone(), q).into_iter().map(|f| f.title).collect::<Vec<_>>();
+        assert!(titles("kopyala").iter().any(|t| t == "Kopyala"), "a command by its name: {:?}", titles("kopyala"));
+        assert!(titles("ctrl+c").iter().any(|t| t == "Kopyala"), "a command by its keys: {:?}", titles("ctrl+c"));
+        assert!(all.iter().all(|f| f.sub == Sub::Shortcuts), "every row is on the keyboard page");
     }
 
     #[test]
