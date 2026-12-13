@@ -902,7 +902,7 @@ impl DesktopView {
                     } else if crate::settings::icon_theme() == crate::settings::IconThemePref::Freedesktop {
                         c.icon_sized(&dir, &e, px, cx)
                     } else {
-                        c.icon(&dir, &e, cx)
+                        c.icon_sized(&dir, &e, crate::image_cache::ICON_PX, cx)
                     }
                 })
             }
