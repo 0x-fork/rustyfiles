@@ -1280,6 +1280,81 @@ impl Focusable for FolderView {
     }
 }
 
+// Two seconds between requests in one view does not bound the number of slow
+// git processes across views (#1944). Share only a running scan, never a cached result.
+type ScanResult = Option<Arc<rf_win::git::GitStatus>>;
+type ScanWaiters = HashMap<PathBuf, Vec<futures::channel::oneshot::Sender<ScanResult>>>;
+
+struct RunningScan(PathBuf);
+
+static SCANS: std::sync::LazyLock<std::sync::Mutex<ScanWaiters>> = std::sync::LazyLock::new(Default::default);
+
+impl RunningScan {
+    fn join(root: &Path) -> Result<Self, futures::channel::oneshot::Receiver<ScanResult>> {
+        let mut scans = SCANS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(waiters) = scans.get_mut(root) {
+            let (tx, rx) = futures::channel::oneshot::channel();
+            waiters.retain(|w| !w.is_canceled());
+            waiters.push(tx);
+            return Err(rx);
+        }
+        scans.insert(root.to_owned(), Vec::new());
+        Ok(Self(root.to_owned()))
+    }
+
+    fn finish(mut self, result: ScanResult) -> ScanResult {
+        let waiters = SCANS.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0).unwrap_or_default();
+        self.0.clear();
+        for w in waiters {
+            let _ = w.send(result.clone());
+        }
+        result
+    }
+}
+
+impl Drop for RunningScan {
+    fn drop(&mut self) {
+        // Also release waiters if the worker unwinds.
+        if !self.0.as_os_str().is_empty() {
+            SCANS.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod running_scan_tests {
+    use super::RunningScan;
+    use std::path::Path;
+    use std::sync::Arc;
+
+    #[test]
+    fn concurrent_views_share_a_scan_and_a_later_refresh_starts_another() {
+        let root = Path::new("scan-test-a");
+        let first = RunningScan::join(root).ok().unwrap();
+        let mut other = RunningScan::join(root).err().unwrap();
+        let independent = RunningScan::join(Path::new("scan-test-b")).ok().unwrap();
+        let result = Arc::new(rf_win::git::GitStatus::default());
+        first.finish(Some(result.clone()));
+        assert!(Arc::ptr_eq(&other.try_recv().unwrap().unwrap().unwrap(), &result));
+        assert!(RunningScan::join(root).is_ok());
+        drop(independent);
+    }
+
+    #[test]
+    fn failed_or_abandoned_scans_release_waiters() {
+        let root = Path::new("scan-test-c");
+        let first = RunningScan::join(root).ok().unwrap();
+        let mut other = RunningScan::join(root).err().unwrap();
+        first.finish(None);
+        assert!(other.try_recv().unwrap().unwrap().is_none());
+        let next = RunningScan::join(root).ok().unwrap();
+        let mut last = RunningScan::join(root).err().unwrap();
+        drop(next);
+        assert!(last.try_recv().is_err());
+        assert!(RunningScan::join(root).is_ok());
+    }
+}
+
 impl FolderView {
     pub fn new(location: Location, places: Entity<Places>, images: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
         cx.observe(&places, |_, _, cx| cx.notify()).detach();
@@ -2134,7 +2209,11 @@ impl FolderView {
         let d = dir.clone();
         let work = cx.background_spawn(async move {
             let root = rf_win::git::repo_root(&d)?;
-            Some((rf_win::git::status(&root).ok().map(Arc::new)?, root))
+            let status = match RunningScan::join(&root) {
+                Ok(scan) => scan.finish(rf_win::git::status(&root).ok().map(Arc::new)),
+                Err(wait) => wait.await.ok().flatten(),
+            };
+            Some((status?, root))
         });
         self._git_task = Some(cx.spawn(async move |this, cx| {
             let got = work.await;
