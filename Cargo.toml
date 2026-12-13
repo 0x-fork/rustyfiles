@@ -219,4 +219,4 @@ incremental = true
 # Velopack with one change: its downloads trust the Windows certificate store (issue 121), see vendor/velopack/VENDORED.md
 velopack = { path = "vendor/velopack" }
 # our fork of GPUI's Windows layer (GPU/CPU hot-swap renderer), see its FORK.md
-gpui-pre-windows = { git = "https://github.com/gelenmedya/gpui-pre-windows", rev = "ccd515febb89fc169de1ec482d677c099a7d7f12" }
+gpui-pre-windows = { git = "https://github.com/gelenmedya/gpui-pre-windows", rev = "0bb926b4f9f5ed13507e97e54e537feec349d412" }
