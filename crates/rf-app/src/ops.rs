@@ -1650,7 +1650,16 @@ impl FolderView {
                 Some(dir) => {
                     let _ = this.update(cx, |this, cx| this.pin(dir, cx));
                 }
-                None => log::info!("pin: {} does not point at a folder", link.display()),
+                None => {
+                    // (said, not only logged: a shortcut to a program did nothing at all, issue 2051)
+                    log::info!("pin: {} does not point at a folder", link.display());
+                    let text = t!("Bu kısayol bir klasörü göstermiyor: kenar çubuğuna yalnızca klasörler sabitlenebilir.").to_string();
+                    let _ = cx.update(|cx| {
+                        if let Some(w) = cx.active_window() {
+                            let _ = w.update(cx, |_, window, cx| crate::prompt::notice(t!("Kenar çubuğuna sabitle"), text, window, cx));
+                        }
+                    });
+                }
             }
         })
         .detach();
