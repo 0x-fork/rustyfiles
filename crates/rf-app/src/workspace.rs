@@ -1549,6 +1549,8 @@ impl Workspace {
                 v.set_picking(patterns.clone(), folders_only, cx);
             });
         }
+        // the keyboard starts in the file name box so a full path can be pasted at once (issue 1785)
+        session.name.update(cx, |st, cx| st.focus(window, cx));
         self.picker = Some(session);
         cx.default_global::<MainPlacements>().0.remove(&window.window_handle().window_id());
         // the dialog's size is kept once the user resized it, a moment after the last change (issue 89)
