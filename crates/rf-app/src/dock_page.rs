@@ -777,6 +777,16 @@ pub(crate) fn entries() -> Vec<Entry> {
             Some(t!("Dock'un saati saniyeleri de gösterir; saat o zaman dakikada bir değil, saniyede bir yeniden çizilir.")),
             Control::Switch(|s| s.dock_clock_seconds, |s, v| s.dock_clock_seconds = v),
         ),
+        e(
+            "dock-language-hint",
+            "dock_language_hint",
+            Right,
+            dock,
+            L::Languages,
+            t!("Dil değişince göster"),
+            Some(t!("Klavye dili değişince (Win+Boşluk, Alt+Shift ya da başka bir yolla) yeni dilin kısa adı bir anlığına yazı imlecinin yanında, imleç bulunamazsa fare işaretçisinin yanında görünür.")),
+            Control::Switch(|s| s.dock_language_hint, |s, v| s.dock_language_hint = v),
+        ),
     ]
 }
 
@@ -833,7 +843,8 @@ pub(crate) fn page(p: &Palette, s: &Settings, size_slider: Option<AnyElement>, s
             }
             // the right island's own buttons, their order and which are shown: a list, so a card of its own (`dock/status_card.rs`) at
             // the end of the right island's section; dimmed and inert with its line while the Dock is off, like the entries
-            if e.field == "dock_clock_seconds" {
+            // (the last entry of the section: the language at the caret, after the clock's seconds)
+            if e.field == "dock_language_hint" {
                 let live = Needs::DockOn.met(s);
                 out.push(crate::dock::status_card::card(p, s, live).when(!live, |d| d.child(note_line(p, Needs::DockOn.reason(), false))).into_any_element());
             }
@@ -1244,7 +1255,7 @@ mod tests {
         assert_eq!(ids(Section::General), ["dock_enabled", "dock_reserve", "dock_backdrop_always", "dock_maximized_backdrop", "shell_taskbar_fully_hidden", "dock_minimize_flight", "dock_position", "dock_size", "dock_side_tall", "dock_autohide", "dock_autohide_windows", "dock_autohide_delay", "dock_autohide_slide", "dock_opaque", "dock_adaptive_tone", "dock_performance", "dock_show_desktop", "dock_gap_menu", "dock_hypertask", "dock_tray_compact", "dock_pins_left", "dock_apps_left", "dock_labels", "dock_tray_two_rows", "dock_all_monitors", "dock_magnify", "dock_lively", "dock_lock_icons", "dock_corner_radius", "dock_preview_size", "dock_scroll_volume", "dock_switcher_hover_selects", "dock_start_grow"]);
         assert_eq!(ids(Section::Left), ["dock_own_start", "dock_start_main_only", "dock_start_recommended", "dock_search", "dock_search_hypersearch", "dock_weather_city"]);
         assert_eq!(ids(Section::Middle), ["dock_hyperisland", "dock_hover_previews", "dock_preview_middle_close", "dock_app_menu", "dock_thin_when_maximized", "dock_compact_when_thin", "dock_window_titles", "dock_apps_where", "dock_hide_recycle_bin", "dock_hide_downloads", "dock_running_divider", "dock_app_badges", "dock_ignored_apps"]);
-        assert_eq!(ids(Section::Right), ["dock_own_control_centre", "dock_volume_preview_sound", "dock_own_calendar", "dock_calendar_url", "dock_own_notifications", "dock_battery_level", "dock_clock_seconds"]);
+        assert_eq!(ids(Section::Right), ["dock_own_control_centre", "dock_volume_preview_sound", "dock_own_calendar", "dock_calendar_url", "dock_own_notifications", "dock_battery_level", "dock_clock_seconds", "dock_language_hint"]);
     }
 
     #[test]
