@@ -45,13 +45,14 @@ const MENU_FERRY_BASE: u32 = 10_000;
 
 /// Whether one of our own rows in the classic menu ([`FolderView::show_native_menu`]) is shown under Settings › Context menu, by
 /// the same switches as in our right-click menu (`ctx_menu`): issue 620, with "Always the classic Windows menu" on the rows switched
-/// off there were still added. The background's copy-path and terminal rows have no switch in our menu either, so they stay.
+/// off there were still added. The background's copy-path row has no switch in our menu either, so it stays; its terminal rows
+/// follow the terminal switch as in our menu (issue 2335).
 pub(crate) fn classic_extra_shown(id: u32, background: bool, mp: &crate::settings::MenuPrefs) -> bool {
     match id {
         MENU_NEW_TAB => mp.open_in_new_tab,
         MENU_PIN => mp.pin,
         MENU_COPY_PATH => background || mp.copy_path,
-        MENU_TERMINAL | MENU_TERMINAL_ADMIN => background || mp.terminal,
+        MENU_TERMINAL | MENU_TERMINAL_ADMIN => mp.terminal,
         MENU_EXTRACT_HERE | MENU_EXTRACT_SMART | MENU_EXTRACT_TO | MENU_EXTRACT_PICK | MENU_ZIP | MENU_7Z => mp.compress,
         MENU_TAGS => mp.tags,
         MENU_SHELF => mp.shelf,
@@ -1805,8 +1806,9 @@ mod tests {
         // everything off: only the rows that have no switch of their own stay (as in our right-click menu)
         let off = all_off();
         assert_eq!(shown(&ITEMS, false, &off), vec![MENU_OPEN_LOCATION, MENU_BULK_RENAME, MENU_OTHER_OPEN, MENU_OTHER_COPY, MENU_OTHER_MOVE]);
-        // the background's terminal and copy-path rows have no switch in our menu either
-        assert_eq!(shown(&BACKGROUND, true, &off), BACKGROUND.to_vec());
+        // the background's copy-path row has no switch in our menu either; its terminal rows go with the terminal switch (issue 2335)
+        let without_terminal: Vec<u32> = BACKGROUND.iter().copied().filter(|&id| id != MENU_TERMINAL && id != MENU_TERMINAL_ADMIN).collect();
+        assert_eq!(shown(&BACKGROUND, true, &off), without_terminal);
 
         // one switch at a time takes away its own rows only
         let one = |f: fn(&mut MenuPrefs)| {
