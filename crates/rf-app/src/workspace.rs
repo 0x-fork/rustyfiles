@@ -8036,7 +8036,9 @@ fn expand_env(s: &str) -> String {
         }
     }
     out.push_str(rest);
-    out
+    // HOMEPATH expands with no drive letter (issue 2446)
+    let home_drive = std::env::var("HOMEDRIVE").unwrap_or_default();
+    rf_core::addrcmd::root_on_home_drive(&out, &home_drive)
 }
 
 impl Workspace {
