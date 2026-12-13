@@ -122,25 +122,11 @@ pub struct Cfg {
 /// asked here.
 pub fn config(id: PanelId, kind: Kind, cx: &App) -> Option<Cfg> {
     let s = cx.try_global::<Settings>()?;
-    stays_for(Owner::Panel(id), kind, s.dock_start_grow, s.dock_own_start).map(|stays| Cfg { kind, stays })
-}
-
-/// HyperIsland's growth out of the middle island, when its switch is on (its own switch: not the panels' growth setting).
-pub fn config_hyper(cx: &App) -> Option<Cfg> {
-    let s = cx.try_global::<Settings>()?;
-    if !s.dock_hyperisland {
-        return None;
-    }
-    stays_for(Owner::Hyper, Kind::Middle, s.dock_start_grow, s.dock_own_start).map(|stays| Cfg { kind: Kind::Middle, stays })
+    stays_for(id, kind, s.dock_start_grow, s.dock_own_start).map(|stays| Cfg { kind, stays })
 }
 
 /// [`config`]'s rule, with the two settings as values (`grow`: "panels grow out of their islands"; `own_start`: our own Start).
-fn stays_for(owner: Owner, kind: Kind, grow: bool, own_start: bool) -> Option<Stays> {
-    // HyperIsland grows out of the middle island and keeps its row (the app icons) as the grown glass's bottom row
-    let id = match owner {
-        Owner::Hyper => return (kind == Kind::Middle).then_some(Stays::Row),
-        Owner::Panel(id) => id,
-    };
+fn stays_for(id: PanelId, kind: Kind, grow: bool, own_start: bool) -> Option<Stays> {
     if !grow {
         return None;
     }
@@ -154,99 +140,23 @@ fn stays_for(owner: Owner, kind: Kind, grow: bool, own_start: bool) -> Option<St
     }
 }
 
-/// Who a growth belongs to: a panel of an island, or HyperIsland (the middle island's alerts, notes/design/2026-12-13-hyperisland.md).
-/// The growth itself knows nothing of either: what differs is asked of the owner ([`place_again`], [`nudge_views`]), so a later owner
-/// (the right island's notification banner) plugs in the same way. Each kind of owner has a slot of its own ([`Slot`]): a panel and
-/// HyperIsland can grow at the same time (the Start panel open while the volume changes).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Owner {
-    Panel(PanelId),
-    Hyper,
-}
-
-/// Which slot of [`GrowGlobal`] a growth stands in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Slot {
-    Panel,
-    Hyper,
-}
-
-impl Owner {
-    pub fn slot(self) -> Slot {
-        match self {
-            Owner::Panel(_) => Slot::Panel,
-            Owner::Hyper => Slot::Hyper,
-        }
-    }
-    fn panel(self) -> Option<PanelId> {
-        match self {
-            Owner::Panel(id) => Some(id),
-            Owner::Hyper => None,
-        }
-    }
-}
-
-/// What HyperIsland's growth asks of HyperIsland: draw again (its view reads [`view_frame_of`]) and place the window again after a
-/// change of size has come to rest. Set by `hyperisland` when it starts (a function table rather than a call into that module, so
-/// this file does not depend on it).
-#[derive(Clone, Copy)]
-pub struct HyperHooks {
-    pub redraw: fn(&mut App),
-    pub place_again: fn(&mut App),
-}
-
-#[derive(Default)]
-struct HyperHooksGlobal(Option<HyperHooks>);
-
-impl Global for HyperHooksGlobal {}
-
-pub fn set_hyper_hooks(hooks: Option<HyperHooks>, cx: &mut App) {
-    cx.set_global(HyperHooksGlobal(hooks));
-}
-
-fn hyper_hooks(cx: &App) -> Option<HyperHooks> {
-    cx.try_global::<HyperHooksGlobal>().and_then(|h| h.0)
-}
-
-/// Where the owner's content stands in the grown glass (screen device px). A panel: lined up with its island's anchored corner, or
-/// as wide as the glass when that is only a little wider (`grow_panels::content_rect_in`). HyperIsland: always the glass's whole
-/// width, so that its content is centred over the middle island (lined up with a corner, it leaned to the left).
-fn content_of(owner: Owner, grown: Rect, panel: Rect, corner: Corner) -> Rect {
-    match owner {
-        Owner::Hyper => Rect::from_xywh(grown.left, panel.top, grown.width(), panel.height()),
-        Owner::Panel(id) => grow_panels::content_rect_in(grown, panel, corner, id != super::panel::OVERFLOW),
-    }
-}
-
-/// The owner's window is placed again (a change of size has come to rest).
-fn place_again(owner: Owner, cx: &mut App) {
-    match owner {
-        Owner::Panel(id) => super::panel::place_again(id, cx),
-        Owner::Hyper => {
-            if let Some(h) = hyper_hooks(cx) {
-                (h.place_again)(cx);
-            }
-        }
-    }
-}
-
 /// The panel that has a growth going on (open, shrinking back, or home with its window still there), if any.
 pub fn current_id(cx: &App) -> Option<PanelId> {
-    grow_ref(Slot::Panel, cx).and_then(|g| g.owner.panel())
+    grow_ref(cx).map(|g| g.id)
 }
 
 /// How the growth of the panel `id` is configured, when one is going on.
 pub fn cfg_of(id: PanelId, cx: &App) -> Option<Cfg> {
-    grow_ref(Slot::Panel, cx).filter(|g| g.owner == Owner::Panel(id)).map(|g| g.cfg)
+    grow_ref(cx).filter(|g| g.id == id).map(|g| g.cfg)
 }
 
 /// Whether this panel is the one that is growing (open, or shrinking back and not hidden yet).
 pub fn active_for(id: PanelId, cx: &App) -> bool {
-    grow_ref(Slot::Panel, cx).is_some_and(|g| g.owner == Owner::Panel(id))
+    grow_ref(cx).is_some_and(|g| g.id == id)
 }
 
 struct Grow {
-    owner: Owner,
+    id: PanelId,
     /// The monitor whose dock the panel grows out of.
     mon: host::MonId,
     cfg: Cfg,
@@ -286,46 +196,24 @@ struct Grow {
 /// Whether a panel's glass goes to a new size on a spring while it stands. The notifications' does (its list gets shorter and longer
 /// under the user's eyes); the control centre moves its own parts on springs inside a window that is placed at once, and the others
 /// do not change their size.
-/// HyperIsland's does too: an alert of another width, or its expanded form, moves the glass on the spring, never by a jump.
-fn resizes_on_a_spring(owner: Owner) -> bool {
-    match owner {
-        Owner::Panel(id) => id == super::panel::NOTIFICATIONS,
-        Owner::Hyper => true,
-    }
+fn resizes_on_a_spring(id: PanelId) -> bool {
+    id == super::panel::NOTIFICATIONS
 }
 
 #[derive(Default)]
-struct GrowGlobal {
-    panel: Option<Grow>,
-    hyper: Option<Grow>,
-}
-
-impl GrowGlobal {
-    fn slot_mut(&mut self, slot: Slot) -> &mut Option<Grow> {
-        match slot {
-            Slot::Panel => &mut self.panel,
-            Slot::Hyper => &mut self.hyper,
-        }
-    }
-    fn slot_ref(&self, slot: Slot) -> &Option<Grow> {
-        match slot {
-            Slot::Panel => &self.panel,
-            Slot::Hyper => &self.hyper,
-        }
-    }
-}
+struct GrowGlobal(Option<Grow>);
 
 impl Global for GrowGlobal {}
 
-fn grow_ref(slot: Slot, cx: &App) -> Option<&Grow> {
-    cx.try_global::<GrowGlobal>()?.slot_ref(slot).as_ref()
+fn grow_ref(cx: &App) -> Option<&Grow> {
+    cx.try_global::<GrowGlobal>()?.0.as_ref()
 }
 
-fn grow_mut(slot: Slot, cx: &mut App) -> Option<&mut Grow> {
+fn grow_mut(cx: &mut App) -> Option<&mut Grow> {
     if !cx.has_global::<GrowGlobal>() {
         return None;
     }
-    cx.global_mut::<GrowGlobal>().slot_mut(slot).as_mut()
+    cx.global_mut::<GrowGlobal>().0.as_mut()
 }
 
 /// Runs `job` from the message loop, outside any update of the app (every call that touches a window, a region or the glass engine is
@@ -408,7 +296,7 @@ impl Grow {
 
 /// What `panel.rs` knows when a panel that grows is opened.
 pub struct Prep {
-    pub owner: Owner,
+    pub id: PanelId,
     pub cfg: Cfg,
     pub side: Side,
     /// The island's visible glass and the panel's content rectangle (`rf_win::dock::panel::place`), device px, screen coordinates.
@@ -482,16 +370,15 @@ pub fn prepare(p: Prep, cx: &mut App) -> Option<Rect> {
     let grown = spec.grown;
     let extra = grown.bottom - p.panel.bottom;
     // (the Start panel is as wide as its glass; a narrow panel of the right island is lined up with the island's right edge in a glass as wide as the island)
-    let content = content_of(p.owner, grown, p.panel, Corner::from(p.side));
+    let content = grow_panels::content_rect_in(grown, p.panel, Corner::from(p.side), p.id != super::panel::OVERFLOW);
     let mon = host::active(cx);
     // (the pinned apps that are not running stand at the left island's right end: the field stops before them, so they stay usable)
     let pins_room = host::left_island_on(mon, cx).map_or(0.0, |l| super::left::pins_extra(l.read(cx).pins()));
     let head = (p.cfg.stays == Stays::RowAndField).then(|| grow_head::layout(p.island_glass, p.panel, grown, unit, p.scale, pins_room));
     let animate = crate::settings::animations();
     let now = backdrop::now_ms();
-    let slot = p.owner.slot();
-    if let Some(g) = grow_mut(slot, cx)
-        && g.owner == p.owner
+    if let Some(g) = grow_mut(cx)
+        && g.id == p.id
     {
         // already there (the second look after the view has opened, or the button pressed again during a closing): the rectangles may
         // have moved, the clock is kept
@@ -509,7 +396,7 @@ pub fn prepare(p: Prep, cx: &mut App) -> Option<Rect> {
         // A standing panel whose size changed: the glass goes there on a spring, in a window that holds it all the way (see `Resize`).
         // The same size asked again while it is under way (the island's layout looked at again) changes nothing.
         let mut resize_for = None;
-        if animate && standing && resizes_on_a_spring(p.owner) {
+        if animate && standing && resizes_on_a_spring(p.id) {
             if grown != was {
                 let r = Resize::start(glass_now, vel_now, grown, now);
                 g.window = Resize::window(glass_now, grown);
@@ -527,23 +414,20 @@ pub fn prepare(p: Prep, cx: &mut App) -> Option<Rect> {
         let window = g.window;
         if let Again::TurnedBack { from, remaining_ms } = g.run.reopen(now, animate) {
             log::info!("dock: grow start: turned back to opening from s={from:.2}, {remaining_ms} ms to go");
-            schedule_deadline(slot, remaining_ms, cx);
+            schedule_deadline(remaining_ms, cx);
         }
         if let Some(ms) = resize_for {
-            schedule_resize_end(slot, ms, cx);
+            schedule_resize_end(ms, cx);
             // (deferred: this runs inside the panel view's own update, when its list has changed, and a view cannot be updated while
             // it is being updated; the first try of this in a test dock ended in exactly that panic)
-            cx.defer(move |cx| nudge_views(slot, cx));
+            cx.defer(nudge_views);
         }
         return Some(window);
     }
     // (a growth of another panel that was left behind gives the island its glass back first)
-    release(slot, cx);
-    if !cx.has_global::<GrowGlobal>() {
-        cx.set_global(GrowGlobal::default());
-    }
-    *cx.global_mut::<GrowGlobal>().slot_mut(slot) = Some(Grow {
-        owner: p.owner,
+    release(cx);
+    cx.set_global(GrowGlobal(Some(Grow {
+        id: p.id,
         mon,
         cfg: p.cfg,
         spec,
@@ -565,56 +449,52 @@ pub fn prepare(p: Prep, cx: &mut App) -> Option<Rect> {
         window: grown,
         resize: None,
         resize_end: None,
-    });
+    })));
     Some(grown)
 }
 
 /// One timer per change of size: when the spring has come to rest (and a little over) the glass is the new size, and the window, which
 /// held both sizes meanwhile, is placed again as the grown rectangle alone. Whether or not a view drew the frames in between.
-fn schedule_resize_end(slot: Slot, remaining_ms: u32, cx: &mut App) {
+fn schedule_resize_end(remaining_ms: u32, cx: &mut App) {
     let task = cx.spawn(async move |cx| {
         cx.background_executor().timer(Duration::from_millis(u64::from(remaining_ms) + DEADLINE_SLACK_MS)).await;
-        cx.update(|cx| end_resize(slot, cx));
+        cx.update(end_resize);
     });
-    if let Some(g) = grow_mut(slot, cx) {
+    if let Some(g) = grow_mut(cx) {
         g.resize_end = Some(task);
     }
 }
 
-fn end_resize(slot: Slot, cx: &mut App) {
+fn end_resize(cx: &mut App) {
     let now = backdrop::now_ms();
-    let Some(g) = grow_mut(slot, cx) else { return };
+    let Some(g) = grow_mut(cx) else { return };
     let Some(r) = g.resize else { return };
     if !r.done(now) {
         // (a change in mid flight started a new spring: wait for that one)
-        schedule_resize_end(slot, r.remaining_ms(now), cx);
+        schedule_resize_end(r.remaining_ms(now), cx);
         return;
     }
     g.resize = None;
     g.resize_end = None;
     g.sent = None;
-    let owner = g.owner;
-    // (the window is placed as the grown rectangle: the owner asks `prepare` again, which now has nothing under way)
-    cx.defer(move |cx| place_again(owner, cx));
-    nudge_views(slot, cx);
+    let id = g.id;
+    // (the window is placed as the grown rectangle: `panel.rs` asks `prepare` again, which now has nothing under way)
+    cx.defer(move |cx| super::panel::place_again(id, cx));
+    nudge_views(cx);
 }
 
 /// Whether this panel is on its way back into its island right now: the button pressed now is a REVERSAL of the motion (the panel keeps
 /// what it shows: the typed text, the page), not a new opening.
 pub fn is_closing(id: PanelId, cx: &App) -> bool {
-    grow_ref(Slot::Panel, cx).is_some_and(|g| g.owner == Owner::Panel(id) && g.run.is_closing())
+    grow_ref(cx).is_some_and(|g| g.id == id && g.run.is_closing())
 }
 
 /// Called from the task that shows the panel's window, BEFORE it is shown: what to do (outside any update of the app, the window calls
 /// of it are the message loop's) so that the window cuts its own corners from now on and its region is the island's rectangle (or
 /// wherever the glass is, when this is a turn round): the window never shows as a whole for a frame. `None`: no growth.
 pub fn before_show(cx: &mut App) -> Option<impl FnOnce() + use<>> {
-    before_show_of(Slot::Panel, cx)
-}
-
-pub fn before_show_of(slot: Slot, cx: &mut App) -> Option<impl FnOnce() + use<>> {
     let now = backdrop::now_ms();
-    let g = grow_mut(slot, cx)?;
+    let g = grow_mut(cx)?;
     let hwnd = g.hwnd;
     let f = g.frame(now);
     let send = g.plan_send(&f);
@@ -630,12 +510,8 @@ pub fn before_show_of(slot: Slot, cx: &mut App) -> Option<impl FnOnce() + use<>>
 /// update of the app, so that the window's region and the glass's shape are in the new window's coordinates at once and not with the
 /// view's next frame. `None`: no growth.
 pub fn after_move(cx: &mut App) -> Option<impl FnOnce() + use<>> {
-    after_move_of(Slot::Panel, cx)
-}
-
-pub fn after_move_of(slot: Slot, cx: &mut App) -> Option<impl FnOnce() + use<>> {
     let now = backdrop::now_ms();
-    let g = grow_mut(slot, cx)?;
+    let g = grow_mut(cx)?;
     let f = g.frame(now);
     let send = g.plan_send(&f)?;
     Some(move || send.run())
@@ -646,11 +522,7 @@ pub fn after_move_of(slot: Slot, cx: &mut App) -> Option<impl FnOnce() + use<>> 
 /// (`fits`) and are none of the growth's business (the app menu, the hover preview and the tray tip stay where they are in the order).
 /// The caller raises it (`rf_win::dock::island::raise`) outside any update of the app.
 pub fn island_to_raise(cx: &App) -> Option<isize> {
-    island_to_raise_of(Slot::Panel, cx)
-}
-
-pub fn island_to_raise_of(slot: Slot, cx: &App) -> Option<isize> {
-    let g = grow_ref(slot, cx)?;
+    let g = grow_ref(cx)?;
     host::island_window_on(g.mon, g.cfg.kind, cx).map(|(_, hwnd)| hwnd)
 }
 
@@ -659,11 +531,7 @@ pub fn island_to_raise_of(slot: Slot, cx: &App) -> Option<isize> {
 /// the order first, so that nothing is sent while the island is where it belongs. Called from the panel's own watch (every 50 ms while
 /// it is open); the raising is a message-loop task like every window call.
 pub fn keep_island_above(cx: &App) {
-    keep_island_above_of(Slot::Panel, cx);
-}
-
-pub fn keep_island_above_of(slot: Slot, cx: &App) {
-    let Some(g) = grow_ref(slot, cx) else { return };
+    let Some(g) = grow_ref(cx) else { return };
     let Some((_, isl)) = host::island_window_on(g.mon, g.cfg.kind, cx) else { return };
     if island::is_above(g.hwnd, isl) {
         later(cx, move || island::raise(isl));
@@ -675,29 +543,25 @@ pub fn keep_island_above_of(slot: Slot, cx: &App) {
 /// animations off too: the wait is for the glass and not for any motion, so that the island's own glass is not put away while the
 /// panel's is still starting; or at once when the glass is running already: a turn round).
 pub fn shown(cx: &mut App) {
-    shown_of(Slot::Panel, cx);
-}
-
-pub fn shown_of(slot: Slot, cx: &mut App) {
-    let Some(g) = grow_mut(slot, cx) else { return };
+    let Some(g) = grow_mut(cx) else { return };
     g.shown_at = Instant::now();
     if g.run.phase != Phase::Arming {
         return;
     }
     let hwnd = g.hwnd;
     if glass_running(hwnd) {
-        start_clock(slot, cx);
+        start_clock(cx);
         return;
     }
     let task = cx.spawn(async move |cx| {
         loop {
             cx.background_executor().timer(Duration::from_millis(8)).await;
-            if cx.update(|cx| arm_step(slot, cx)) {
+            if cx.update(arm_step) {
                 break;
             }
         }
     });
-    if let Some(g) = grow_mut(slot, cx) {
+    if let Some(g) = grow_mut(cx) {
         g.arm = Some(task);
     }
 }
@@ -718,13 +582,13 @@ fn engine(hwnd: isize) -> grow::Engine {
 }
 
 /// One look of the wait for the panel's glass. True when the wait is over.
-fn arm_step(slot: Slot, cx: &mut App) -> bool {
-    let Some(g) = grow_ref(slot, cx) else { return true };
+fn arm_step(cx: &mut App) -> bool {
+    let Some(g) = grow_ref(cx) else { return true };
     if g.run.phase != Phase::Arming {
         return true;
     }
     if grow::arm_done(engine(g.hwnd), g.shown_at.elapsed().as_millis() as u64) {
-        start_clock(slot, cx);
+        start_clock(cx);
         return true;
     }
     false
@@ -732,9 +596,9 @@ fn arm_step(slot: Slot, cx: &mut App) -> bool {
 
 /// The glass runs: the clock starts, the island's glass is put away (the panel's glass has the island's rectangle and radius at this
 /// first frame, and no wash yet: `Run::wash_alpha`), and both views draw for it.
-fn start_clock(slot: Slot, cx: &mut App) {
+fn start_clock(cx: &mut App) {
     let now = backdrop::now_ms();
-    let Some(g) = grow_mut(slot, cx) else { return };
+    let Some(g) = grow_mut(cx) else { return };
     let rem = g.run.start(now);
     g.began = Instant::now();
     g.frames = 0;
@@ -752,8 +616,8 @@ fn start_clock(slot: Slot, cx: &mut App) {
         b.height(),
         g.shown_at.elapsed()
     );
-    schedule_deadline(slot, rem, cx);
-    nudge_views(slot, cx);
+    schedule_deadline(rem, cx);
+    nudge_views(cx);
 }
 
 /// How long after a motion's end the deadline looks at it (ms): the last frame is applied and the motion ended then, whether or not a
@@ -765,25 +629,25 @@ const DEADLINE_SLACK_MS: u64 = 25;
 const WINDOW_STAYS_MS: u32 = 60;
 
 /// One timer per motion: at its end (and a little over) the last frame is applied and the motion is ended, whether or not a view drew it.
-fn schedule_deadline(slot: Slot, remaining_ms: u32, cx: &mut App) {
+fn schedule_deadline(remaining_ms: u32, cx: &mut App) {
     let task = cx.spawn(async move |cx| {
         cx.background_executor().timer(Duration::from_millis(u64::from(remaining_ms) + DEADLINE_SLACK_MS)).await;
-        cx.update(|cx| settle(slot, cx));
+        cx.update(settle);
     });
-    if let Some(g) = grow_mut(slot, cx) {
+    if let Some(g) = grow_mut(cx) {
         g.deadline = Some(task);
     }
 }
 
 /// The deadline: if the motion has arrived, applies its last frame and ends it (the island gets its glass back when it came home);
 /// if not (a clock that ran late), waits for the rest.
-fn settle(slot: Slot, cx: &mut App) {
+fn settle(cx: &mut App) {
     let now = backdrop::now_ms();
-    let Some(g) = grow_mut(slot, cx) else { return };
+    let Some(g) = grow_mut(cx) else { return };
     let opening = match g.run.settle(now) {
         Arrival::Idle => return,
         Arrival::Late { remaining_ms } => {
-            schedule_deadline(slot, remaining_ms, cx);
+            schedule_deadline(remaining_ms, cx);
             return;
         }
         Arrival::Opened => true,
@@ -807,22 +671,12 @@ fn settle(slot: Slot, cx: &mut App) {
         later(cx, move || send.run());
     }
     if opening {
-        keep_island_above_of(slot, cx);
+        keep_island_above(cx);
     }
-    nudge_views(slot, cx);
+    nudge_views(cx);
 }
 
-/// The views that draw for the growth in `slot` draw again: HyperIsland's (through its hooks), or the panel's and its island's.
-fn nudge_views(slot: Slot, cx: &mut App) {
-    if slot == Slot::Hyper {
-        if let Some(h) = hyper_hooks(cx) {
-            (h.redraw)(cx);
-        }
-        if let Some(m) = host::middle_island_on(host::active(cx), cx) {
-            cx.defer(move |cx| m.update(cx, |_, cx| cx.notify()));
-        }
-        return;
-    }
+fn nudge_views(cx: &mut App) {
     if let Some(v) = super::panel::view(cx) {
         v.update(cx, |_, cx| cx.notify());
     }
@@ -851,12 +705,8 @@ fn nudge_views(slot: Slot, cx: &mut App) {
 /// animations off the clock arrives at once, and the island still gets its glass back in the deadline before the window goes, like in
 /// every closing.
 pub fn begin_close(cx: &mut App) -> Option<u32> {
-    begin_close_of(Slot::Panel, cx)
-}
-
-pub fn begin_close_of(slot: Slot, cx: &mut App) -> Option<u32> {
     let now = backdrop::now_ms();
-    let g = grow_mut(slot, cx)?;
+    let g = grow_mut(cx)?;
     match g.run.begin_close(now) {
         Shrink::Nothing => {
             g.arm = None;
@@ -870,8 +720,8 @@ pub fn begin_close_of(slot: Slot, cx: &mut App) -> Option<u32> {
             g.resize_end = None;
             g.began = Instant::now();
             g.frames = 0;
-            schedule_deadline(slot, remaining_ms, cx);
-            nudge_views(slot, cx);
+            schedule_deadline(remaining_ms, cx);
+            nudge_views(cx);
             Some(remaining_ms + WINDOW_STAYS_MS)
         }
     }
@@ -881,31 +731,23 @@ pub fn begin_close_of(slot: Slot, cx: &mut App) -> Option<u32> {
 /// glass, the window has its region and its frame back. Called BEFORE the window is hidden where the order is ours (the engine is told
 /// to draw the island's glass first).
 pub fn abort(cx: &mut App) {
-    release(Slot::Panel, cx);
-}
-
-pub fn abort_of(slot: Slot, cx: &mut App) {
-    release(slot, cx);
+    release(cx);
 }
 
 /// The panel's window has been hidden: the island has its glass (it has, since the deadline: this is the net for a deadline that never
 /// ran), the window its region and its system frame (the next opening, grown or not, starts from a plain window), the state is gone.
 pub fn finish(id: PanelId, cx: &mut App) {
-    finish_of(Owner::Panel(id), cx);
-}
-
-pub fn finish_of(owner: Owner, cx: &mut App) {
-    // (only the growth of this owner: a panel that was handed over to has started its own growth by now, which is not this window's)
-    if grow_ref(owner.slot(), cx).is_some_and(|g| g.owner == owner) {
-        release(owner.slot(), cx);
+    // (only the growth of this panel: a panel that was handed over to has started its own growth by now, which is not this window's)
+    if grow_ref(cx).is_some_and(|g| g.id == id) {
+        release(cx);
     }
 }
 
-fn release(slot: Slot, cx: &mut App) {
+fn release(cx: &mut App) {
     if !cx.has_global::<GrowGlobal>() {
         return;
     }
-    let Some(g) = cx.global_mut::<GrowGlobal>().slot_mut(slot).take() else { return };
+    let Some(g) = cx.global_mut::<GrowGlobal>().0.take() else { return };
     // (only a motion that was still going is "cut short"; one that the deadline has ended, or an opened panel that is put away, is not)
     if g.run.moving(backdrop::now_ms()) {
         log::info!("dock: grow end: cut short after {} frames in {:?}", g.frames, g.began.elapsed());
@@ -918,7 +760,7 @@ fn release(slot: Slot, cx: &mut App) {
         grow::clear_region(hwnd);
         grow::set_frameless(hwnd, false);
     });
-    nudge_views(slot, cx);
+    nudge_views(cx);
 }
 
 // ---------------------------------------------------------------- what the views ask
@@ -961,12 +803,8 @@ pub struct ViewFrame {
 /// view draws as an ordinary panel. Called from `render`: it queues the sending, it does not touch a window. Whether the glass is there
 /// is read from the engine here (a lookup in a table behind a lock, once for each frame drawn).
 pub fn view_frame(id: PanelId, cx: &mut App) -> Option<ViewFrame> {
-    view_frame_of(Owner::Panel(id), cx)
-}
-
-pub fn view_frame_of(owner: Owner, cx: &mut App) -> Option<ViewFrame> {
     let now = backdrop::now_ms();
-    let g = grow_mut(owner.slot(), cx).filter(|g| g.owner == owner)?;
+    let g = grow_mut(cx).filter(|g| g.id == id)?;
     let f = g.frame(now);
     let resizing = g.resize.is_some();
     let moving = g.run.moving(now) || resizing;
@@ -1025,47 +863,39 @@ pub fn view_frame_of(owner: Owner, cx: &mut App) -> Option<ViewFrame> {
 /// The panel's glass shape for the moment its glass is attached: x, y, w, h in the window's device px, and the radius. `None` when the
 /// panel does not grow.
 pub fn shape_for_attach(id: PanelId, cx: &App) -> Option<(FRect, f32)> {
-    shape_for_attach_of(Owner::Panel(id), cx)
-}
-
-pub fn shape_for_attach_of(owner: Owner, cx: &App) -> Option<(FRect, f32)> {
-    let g = grow_ref(owner.slot(), cx).filter(|g| g.owner == owner)?;
+    let g = grow_ref(cx).filter(|g| g.id == id)?;
     let f = g.frame(backdrop::now_ms());
     Some((g.in_window(&f), f.radius))
 }
 
 /// The glass's rectangle on the screen now (device px, rounded out): what a click is "on the panel" for. `None` when the panel does not grow.
 pub fn visible_rect(cx: &App) -> Option<Rect> {
-    visible_rect_of(Slot::Panel, cx)
-}
-
-pub fn visible_rect_of(slot: Slot, cx: &App) -> Option<Rect> {
-    let g = grow_ref(slot, cx)?;
+    let g = grow_ref(cx)?;
     Some(screen_rect(g.frame(backdrop::now_ms()).rect))
 }
 
 /// The height of the grown glass below the panel's own rectangle, logical px; 0 when the panel does not grow.
 pub fn extra_bottom(cx: &App) -> f32 {
-    grow_ref(Slot::Panel, cx).map_or(0.0, |g| g.extra as f32 / g.scale.max(0.1))
+    grow_ref(cx).map_or(0.0, |g| g.extra as f32 / g.scale.max(0.1))
 }
 
 /// Where the header (the account, the gear and the power button) and the rest stand while a growth that has a header is going on (the
 /// power menu opens from it); `None`: the panel has its own bottom row.
 pub fn head_layout(cx: &App) -> Option<Layout> {
-    grow_ref(Slot::Panel, cx)?.head
+    grow_ref(cx)?.head
 }
 
 /// Whether the panel's search field stands in the island's row (the glass is grown out of the island and the Start panel draws its
 /// field there): the keys' route between the field and the content follows (`rf_win::dock::startkeys`).
 pub fn field_in_row(cx: &App) -> bool {
-    grow_ref(Slot::Panel, cx).is_some_and(|g| g.head.is_some())
+    grow_ref(cx).is_some_and(|g| g.head.is_some())
 }
 
 /// The height (logical px) of the bottom row the panel does not draw while its glass is grown (its line and its row: the island's row is
 /// the glass's bottom row then, the account, the gear and the power button are in the header); 0 for a panel that draws its own. The
 /// page layout counts it back in, so the content has the height it had.
 pub fn own_row_given_up(cx: &App) -> f32 {
-    grow_ref(Slot::Panel, cx).filter(|g| g.head.is_some()).map_or(0.0, |_| grow::OWN_ROW_H)
+    grow_ref(cx).filter(|g| g.head.is_some()).map_or(0.0, |_| grow::OWN_ROW_H)
 }
 
 /// What an island draws while its glass is part of the grown one: its whole row, as it is. Only its search field is not drawn when the
@@ -1084,9 +914,8 @@ pub struct IslandFade {
 /// What the island `kind` draws now; `None` when its glass is its own (nothing grows out of it at the moment, or the panel's glass is
 /// not up yet).
 pub fn island_fade(mon: host::MonId, kind: Kind, cx: &App) -> Option<IslandFade> {
-    // (the growth out of this island, whichever slot it stands in)
-    let g = [Slot::Panel, Slot::Hyper].into_iter().filter_map(|s| grow_ref(s, cx)).find(|g| g.cfg.kind == kind && g.mon == mon)?;
-    if g.run.phase != Phase::Running {
+    let g = grow_ref(cx)?;
+    if g.cfg.kind != kind || g.mon != mon || g.run.phase != Phase::Running {
         return None;
     }
     let field_hidden = g.cfg.stays.field_is_the_panels();
@@ -1098,57 +927,19 @@ pub fn island_fade(mon: host::MonId, kind: Kind, cx: &App) -> Option<IslandFade>
 #[cfg(test)]
 mod tests {
     // (not `super::*`: that would bring in gpui's own `test` attribute, which shadows the standard one)
-    use super::{Cfg, Corner, Grow, GrowGlobal, IslandGlass, Instant, Kind, Owner, PanelId, Phase, Rc, RefCell, Rect, Run, Settings, Slot, Spec, Stays, cfg_corner, hit, panel_size, screen_rect};
+    use super::{Cfg, Corner, Grow, IslandGlass, Instant, Kind, PanelId, Phase, Rc, RefCell, Rect, Run, Settings, Spec, Stays, cfg_corner, hit, panel_size, screen_rect};
 
     /// Which panels grow: Start out of the left island, every panel of the right island out of it (the hidden tray icons' too).
     #[test]
     fn the_right_islands_panels_grow_out_of_it_the_tray_panel_too() {
         use super::stays_for;
         let overflow = super::super::panel::OVERFLOW;
-        let p = Owner::Panel;
-        assert_eq!(stays_for(p(overflow), Kind::Right, true, true), Some(Stays::Row));
-        assert_eq!(stays_for(p(PanelId("control-centre")), Kind::Right, true, true), Some(Stays::Row));
-        assert_eq!(stays_for(p(PanelId::START), Kind::Left, true, true), Some(Stays::RowAndField));
-        assert_eq!(stays_for(p(PanelId::START), Kind::Left, true, false), None, "Windows' own Start does not grow");
-        assert_eq!(stays_for(p(PanelId("control-centre")), Kind::Right, false, true), None, "the setting is off");
-        assert_eq!(stays_for(p(PanelId("anything")), Kind::Middle, true, true), None);
-    }
-
-    /// The middle island grows only for HyperIsland (its row, the app icons, stays as the bottom row), whatever the panels' own growth
-    /// setting says: HyperIsland has a switch of its own.
-    /// HyperIsland's content stands in the whole width of the grown glass, so that it is centred over the middle island (a panel's
-    /// is lined up with its island's anchored corner, as before).
-    #[test]
-    fn hyperislands_content_is_the_whole_width_of_the_glass() {
-        use super::content_of;
-        let grown = Rect::new(800, 1300, 1600, 1430);
-        let panel = Rect::new(1040, 1300, 1360, 1336);
-        assert_eq!(content_of(Owner::Hyper, grown, panel, Corner::BottomLeft), Rect::new(800, 1300, 1600, 1336));
-        let p = content_of(Owner::Panel(PanelId("control-centre")), grown, panel, Corner::BottomLeft);
-        assert_eq!(p, rf_win::dock::grow_panels::content_rect_in(grown, panel, Corner::BottomLeft, true));
-    }
-
-    #[test]
-    fn the_middle_island_grows_only_for_hyperisland() {
-        use super::stays_for;
-        assert_eq!(stays_for(Owner::Hyper, Kind::Middle, true, true), Some(Stays::Row));
-        assert_eq!(stays_for(Owner::Hyper, Kind::Middle, false, true), Some(Stays::Row), "its own switch, not the panels'");
-        assert_eq!(stays_for(Owner::Hyper, Kind::Left, true, true), None);
-        assert_eq!(stays_for(Owner::Panel(PanelId::START), Kind::Middle, true, true), None, "panels of the middle island do not grow");
-    }
-
-    /// A panel and HyperIsland each have a slot: the Start panel can be open while the volume changes, and ending one leaves the other.
-    #[test]
-    fn a_panel_and_hyperisland_can_grow_at_the_same_time() {
-        assert_ne!(Owner::Panel(PanelId::START).slot(), Owner::Hyper.slot());
-        let mut store = GrowGlobal::default();
-        *store.slot_mut(Slot::Panel) = Some(a_growth());
-        let mut h = a_growth();
-        h.owner = Owner::Hyper;
-        *store.slot_mut(Slot::Hyper) = Some(h);
-        assert!(store.slot_mut(Slot::Panel).is_some() && store.slot_mut(Slot::Hyper).is_some());
-        let _ = store.slot_mut(Slot::Panel).take();
-        assert_eq!(store.slot_mut(Slot::Hyper).as_ref().map(|g| g.owner), Some(Owner::Hyper));
+        assert_eq!(stays_for(overflow, Kind::Right, true, true), Some(Stays::Row));
+        assert_eq!(stays_for(PanelId("control-centre"), Kind::Right, true, true), Some(Stays::Row));
+        assert_eq!(stays_for(PanelId::START, Kind::Left, true, true), Some(Stays::RowAndField));
+        assert_eq!(stays_for(PanelId::START, Kind::Left, true, false), None, "Windows' own Start does not grow");
+        assert_eq!(stays_for(PanelId("control-centre"), Kind::Right, false, true), None, "the setting is off");
+        assert_eq!(stays_for(PanelId("anything"), Kind::Middle, true, true), None);
     }
 
     /// The right island's panels grow out of its bottom RIGHT corner, the left island's out of its bottom left one, and neither of them
@@ -1180,7 +971,7 @@ mod tests {
         let mut run = Run::new(true);
         run.start(0);
         Grow {
-            owner: Owner::Panel(PanelId::START),
+            id: PanelId::START,
             mon: crate::dock::host::MonId::HOME,
             cfg: Cfg { kind: Kind::Left, stays: Stays::RowAndField },
             spec,

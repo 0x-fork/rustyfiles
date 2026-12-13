@@ -1,6 +1,7 @@
-//! HyperIsland's window content: the compact row of the activity in front (a symbol, its words, a level bar for the volume and the
-//! brightness), the small circle of the one before it, and the expanded form the user's click opens. It draws inside the content
-//! rectangle of the grown glass (`grow_host::view_frame_of`), above the middle island's own row.
+//! HyperIsland's window content: the capsule (`super::capsule_now`: where it is at this frame) with the activity in front (a symbol,
+//! its words, a level bar for the volume and the brightness), the small circle of the one before it, and the expanded form the
+//! user's click opens. Each frame the glass's shape and the window's region follow the capsule (sent from the message loop, as a
+//! growing panel's are).
 
 use gpui_kit::assets::IconName as L;
 use gpui_kit::component::{Icon, h_flex, v_flex};
@@ -8,7 +9,6 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rf_win::dock::hyperisland::{Activity, Form};
 
-use super::super::grow_host::{self, Owner};
 use super::super::panel_parts::Look;
 use super::Event;
 use crate::glass_watch::{self, PopupGlass};
@@ -23,6 +23,8 @@ pub struct HyperView {
     /// A first click waits out the double-click time before it opens the expanded form: a double click only cycles.
     pending_expand: Option<Task<()>>,
     _activation: Option<Subscription>,
+    /// The capsule's shape last sent to the glass and the region (window device px, x y w h): nothing is sent while it stands.
+    sent: Option<[f32; 4]>,
 }
 
 impl HyperView {
@@ -41,6 +43,7 @@ impl HyperView {
             focus: cx.focus_handle(),
             pending_expand: None,
             _activation: Some(activation),
+            sent: None,
         }
     }
 
@@ -48,17 +51,33 @@ impl HyperView {
         self.hwnd
     }
 
-    /// The window is on the screen: its glass is a shape the growth moves (as a grown panel's).
+    /// The window is on the screen: its glass is a shape that follows the capsule.
     pub fn on_shown(&mut self, dark: bool, _window: &mut Window, cx: &mut Context<Self>) {
         self.shown = true;
+        self.sent = None;
         if self.popup.is_none() {
-            self.popup = Some(match grow_host::shape_for_attach_of(Owner::Hyper, cx) {
-                Some((shape, radius)) => PopupGlass::start_dock_panel_shaped(self.hwnd, dark, shape, radius),
-                None => PopupGlass::start_dock_panel(self.hwnd, dark),
-            });
+            let (shape, radius) = super::capsule_now(cx).map_or(([0.0, 0.0, 1.0, 1.0], 0.5), |(r, _, s)| ([r[0] * s, r[1] * s, r[2] * s, r[3] * s], r[3] * s / 2.0));
+            self.popup = Some(PopupGlass::start_dock_panel_shaped(self.hwnd, dark, shape, radius));
             self._watch = Some(glass_watch::watch(cx, |this: &mut Self| this.popup.as_mut()));
         }
         cx.notify();
+    }
+
+    /// The glass's shape and the window's region become the capsule's (device px in the window), from the message loop.
+    fn follow(&mut self, shape: [f32; 4], dark: bool, cx: &mut Context<Self>) {
+        if self.sent == Some(shape) {
+            return;
+        }
+        self.sent = Some(shape);
+        let hwnd = self.hwnd;
+        let radius = (shape[3] / 2.0).max(0.0);
+        cx.spawn(async move |_, _| {
+            rf_win::glass::set_options(hwnd, rf_win::glass::GlassOptions { dark, radius_px: Some(radius), cut_corners: true, shape: Some(shape), shadow: None });
+            let mut rc = windows::Win32::Foundation::RECT::default();
+            let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::GetClientRect(windows::Win32::Foundation::HWND(hwnd as *mut _), &mut rc) };
+            rf_win::dock::hit::set_region(hwnd, &rf_win::dock::hit::parts(shape, radius, &[], rc.right - rc.left, rc.bottom - rc.top));
+        })
+        .detach();
     }
 
     pub fn on_hidden(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -115,12 +134,10 @@ struct Ink {
 
 impl Render for HyperView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let grown = grow_host::view_frame_of(Owner::Hyper, cx).filter(|_| self.shown);
-        let alone = self.shown && grown.is_none() && super::full_screen(cx);
-        if grown.is_none() && !alone {
+        let Some((cap, moving, scale)) = super::capsule_now(cx).filter(|_| self.shown) else {
             return div().size_full().into_any_element();
-        }
-        if grown.is_some_and(|g| g.moving) {
+        };
+        if moving {
             window.request_animation_frame();
         }
         let Some(island) = super::super::host::island_glass(super::super::host::Kind::Middle, cx) else {
@@ -128,12 +145,15 @@ impl Render for HyperView {
         };
         let (pal, _) = super::super::host::frame_palette(&island, window);
         let look = Look::of(pal);
-        let fill = glass_watch::dock_panel_fill(look.dark, grown.map_or_else(|| self.popup.as_ref().is_none_or(|g| g.fallback()), |g| g.plain));
+        self.follow([cap[0] * scale, cap[1] * scale, cap[2] * scale, cap[3] * scale], look.dark, cx);
+        let plain = self.popup.as_ref().is_none_or(|g| g.fallback());
+        let fill = glass_watch::dock_panel_fill(look.dark, plain);
         let ink = Ink {
             text: look.pal.text().hsla(),
             quiet: look.pal.text_secondary().hsla(),
             accent: look.accent,
-            capsule: if look.dark { gpui_kit::black().opacity(0.55) } else { gpui_kit::black().opacity(0.08) },
+            // (the capsule IS the glass now: a faint deepening of it, so the island reads as one object on any wallpaper)
+            capsule: if look.dark { gpui_kit::black().opacity(0.28) } else { gpui_kit::white().opacity(0.35) },
             track: look.pal.text_secondary().hsla().opacity(0.25),
         };
         let (form, compact, minimal) = super::model(cx).map_or((Form::Hidden, None, None), |m| (m.form(), m.compact().cloned(), m.minimal().cloned()));
@@ -145,8 +165,7 @@ impl Render for HyperView {
             .id("hyperisland")
             .relative()
             .size_full()
-            .children(grown.map(|g| super::super::grow_view::wash(&g, fill)))
-            .when(alone, |d| d.rounded_full().bg(fill))
+            .child(div().absolute().left(px(cap[0])).top(px(cap[1])).w(px(cap[2])).h(px(cap[3])).rounded(px(cap[3] / 2.0)).bg(fill).bg(ink.capsule))
             .text_size(px(13.))
             .text_color(ink.text)
             .track_focus(&self.focus)
@@ -157,10 +176,8 @@ impl Render for HyperView {
                 }
             }))
             .child(
-                match grown {
-                    Some(g) => super::super::grow_view::body(&g, body),
-                    None => div().absolute().size_full().child(body),
-                }
+                // (the content fades in as the capsule opens: nothing is squeezed while it is still a pill)
+                div().absolute().left(px(cap[0])).top(px(cap[1])).w(px(cap[2])).h(px(cap[3])).overflow_hidden().opacity(if cap[3] < 20.0 { 0.0 } else { 1.0 }).child(body)
                 .id("hyperisland-body")
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| {
@@ -193,38 +210,39 @@ impl Render for HyperView {
     }
 }
 
-/// The level as a thin line: the part that is filled in the accent colour.
-fn level_line(level: f32, width: f32, ink: Ink) -> Div {
-    div().w(px(width)).h(px(3.)).rounded_full().bg(ink.track).child(div().h_full().rounded_full().bg(ink.accent).w(px(width * level.clamp(0.0, 1.0))))
+/// The level as a line: the part that is filled in the accent colour. `None` width: it takes the room it is given.
+fn level_line(level: f32, width: Option<f32>, ink: Ink) -> Div {
+    let fill = div().h_full().rounded_full().bg(ink.accent);
+    let line = div().h(px(5.)).rounded_full().bg(ink.track);
+    match width {
+        Some(w) => line.w(px(w)).child(fill.w(px(w * level.clamp(0.0, 1.0)))),
+        None => line.flex_1().min_w(px(40.)).child(fill.w(relative(level.clamp(0.0, 1.0)))),
+    }
 }
 
-/// The compact form: a capsule in the middle of the grown glass, the activity's symbol in a small round plate, its words and its
-/// level, all centred; the activity before it as a small circle at the capsule's end.
+/// The compact form: the activity's symbol on a small round plate, then either its level as a line across the capsule with the
+/// number at its end (the volume, the brightness), or its words, centred; the activity before it as a small circle at the end.
 fn capsule(a: &Activity, minimal: Option<&Activity>, ink: Ink) -> AnyElement {
     let (main, second, level) = words_of(a);
-    let plate = div().size(px(22.)).flex_shrink_0().rounded_full().bg(ink.accent.opacity(0.18)).flex().items_center().justify_center().child(Icon::new(icon_of(a)).size(px(13.)).text_color(ink.accent));
-    let words = h_flex()
-        .min_w_0()
-        .gap(px(6.))
-        .items_baseline()
-        .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(main))
-        .children(second.map(|s| div().truncate().text_size(px(11.)).text_color(ink.quiet).child(s)));
-    let pill = h_flex()
-        .h(px(30.))
-        .max_w_full()
-        .px(px(5.))
-        .pr(px(14.))
-        .gap(px(9.))
-        .items_center()
-        .rounded_full()
-        .bg(ink.capsule)
-        .child(plate)
-        .child(words)
-        .children(level.map(|l| level_line(l, 96.0, ink)))
-        .children(minimal.map(|m| {
-            div().size(px(20.)).flex_shrink_0().rounded_full().bg(ink.track).flex().items_center().justify_center().child(Icon::new(icon_of(m)).size(px(11.)).text_color(ink.quiet))
-        }));
-    h_flex().size_full().items_center().justify_center().child(pill).into_any_element()
+    let plate = div().size(px(24.)).flex_shrink_0().rounded_full().bg(ink.accent.opacity(0.20)).flex().items_center().justify_center().child(Icon::new(icon_of(a)).size(px(13.)).text_color(ink.accent));
+    let mut row = h_flex().size_full().pl(px(6.)).pr(px(14.)).gap(px(10.)).items_center().justify_center().child(plate);
+    row = match level {
+        Some(l) => row.child(level_line(l, None, ink)).child(div().w(px(36.)).flex_shrink_0().text_right().font_weight(FontWeight::SEMIBOLD).child(main)),
+        None => row.child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .justify_center()
+                .gap(px(6.))
+                .items_baseline()
+                .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(main))
+                .children(second.map(|s| div().truncate().text_size(px(11.)).text_color(ink.quiet).child(s))),
+        ),
+    };
+    row.children(minimal.map(|m| {
+        div().size(px(22.)).flex_shrink_0().rounded_full().bg(ink.track).flex().items_center().justify_center().child(Icon::new(icon_of(m)).size(px(11.)).text_color(ink.quiet))
+    }))
+    .into_any_element()
 }
 
 /// The expanded form: the activity larger and centred; the music gets its three buttons, a level its full-width line.
@@ -271,7 +289,7 @@ fn expanded(a: &Activity, ink: Ink, cx: &mut Context<HyperView>) -> AnyElement {
         );
     }
     if let Some(l) = level {
-        col = col.child(level_line(l, 260.0, ink));
+        col = col.child(level_line(l, Some(280.0), ink));
     }
     col.into_any_element()
 }

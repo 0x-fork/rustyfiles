@@ -557,7 +557,7 @@ fn open_panel(id: PanelId, cx: &mut App) {
     let panel_rect = grow_cfg.map_or(panel_rect, |cfg| geo::place_on_edge(glass, grow_host::panel_size(cfg, size), scale, side, work, host::dock_edge(cx)));
     // pressed again while the panel shrinks back into its island: the motion turns round and the panel keeps what it shows
     let reversal = grow_cfg.is_some() && grow_host::is_closing(id, cx);
-    let grown = grow_cfg.and_then(|cfg| grow_host::prepare(grow_host::Prep { owner: grow_host::Owner::Panel(id), cfg, side, island_glass: glass, panel: panel_rect, hwnd, island: island.clone(), dark, scale }, cx));
+    let grown = grow_cfg.and_then(|cfg| grow_host::prepare(grow_host::Prep { id, cfg, side, island_glass: glass, panel: panel_rect, hwnd, island: island.clone(), dark, scale }, cx));
     // (the setting was switched off while this panel was still shrinking: the growth is over, the window opens as an ordinary one)
     if grow_cfg.is_none() && grow_host::active_for(id, cx) {
         grow_host::abort(cx);
@@ -606,7 +606,7 @@ fn open_panel(id: PanelId, cx: &mut App) {
     // the rectangle again: opening may have changed what the panel wants to show (its height)
     let size = hooks.size(cx);
     let panel_rect = geo::place_on_edge(glass, grow_cfg.map_or(size, |cfg| grow_host::panel_size(cfg, size)), scale, side, work, host::dock_edge(cx));
-    let grown = grow_cfg.and_then(|cfg| grow_host::prepare(grow_host::Prep { owner: grow_host::Owner::Panel(id), cfg, side, island_glass: glass, panel: panel_rect, hwnd, island: island.clone(), dark, scale }, cx));
+    let grown = grow_cfg.and_then(|cfg| grow_host::prepare(grow_host::Prep { id, cfg, side, island_glass: glass, panel: panel_rect, hwnd, island: island.clone(), dark, scale }, cx));
     let rect = grown.unwrap_or(panel_rect);
     {
         let p = cx.global_mut::<PanelHost>();
@@ -712,7 +712,7 @@ fn refit(id: PanelId, size: Option<(f32, f32)>, cx: &mut App) {
     let panel_rect = geo::place_on_edge(glass, grow_cfg.map_or(size, |cfg| grow_host::panel_size(cfg, size)), scale, side, work, host::dock_edge(cx));
     let grown = grow_cfg.and_then(|cfg| {
         let dark = dark_now(&island);
-        grow_host::prepare(grow_host::Prep { owner: grow_host::Owner::Panel(id), cfg, side, island_glass: glass, panel: panel_rect, hwnd, island, dark, scale }, cx)
+        grow_host::prepare(grow_host::Prep { id, cfg, side, island_glass: glass, panel: panel_rect, hwnd, island, dark, scale }, cx)
     });
     let rect = grown.unwrap_or(panel_rect);
     let content = content_of(id, grown, panel_rect, side);

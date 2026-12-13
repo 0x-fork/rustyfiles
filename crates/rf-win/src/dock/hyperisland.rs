@@ -211,14 +211,35 @@ pub const EXPANDED_W: f32 = 360.0;
 /// How far above the monitor's bottom edge the full-screen form stands (no Dock under it then).
 pub const FULL_SCREEN_LIFT: f32 = 24.0;
 
-/// The compact width of an activity of `kind`: a level bar needs room, a language code little.
+/// The compact width of an activity of `kind` when nothing else is known: a level bar needs room, a language code little.
 pub fn compact_width(kind: Kind) -> f32 {
     match kind {
         Kind::Volume | Kind::Brightness => 220.0,
-        Kind::Language => 120.0,
-        Kind::Headset | Kind::Power | Kind::SafeToRemove => 260.0,
+        Kind::Language => 96.0,
+        Kind::Headset | Kind::Power | Kind::SafeToRemove => 240.0,
         Kind::Music => 320.0,
     }
+}
+
+/// The narrowest and the widest compact island (logical px): never a sliver, never wider than a glance takes in.
+pub const MIN_W: f32 = 96.0;
+pub const MAX_W: f32 = 380.0;
+
+/// The compact width of `a`, from what it says: the symbol's plate and the padding, the words at about 7.5 px a letter (the
+/// island's 13 px semibold), the level bar for the volume and the brightness. The island grows to its content, as the iPhone's does.
+pub fn content_width(a: &Activity) -> f32 {
+    let letters = |s: &str| s.chars().count() as f32;
+    // plate (24) + gaps and padding (8 + 10 + 16)
+    let chrome = 58.0;
+    let w = match a {
+        Activity::Volume { .. } | Activity::Brightness { .. } => compact_width(a.kind()),
+        Activity::Language { code } => chrome + letters(code) * 9.0,
+        Activity::Headset { name, battery } => chrome + letters(name) * 7.5 + battery.map_or(0.0, |_| 44.0),
+        Activity::Power { percent, low, plugged } => chrome + if *plugged || *low { 92.0 } else { 46.0 } + percent.map_or(0.0, |_| 40.0),
+        Activity::SafeToRemove { label, .. } => chrome + 90.0 + letters(label) * 6.5,
+        Activity::Music { title, artist, .. } => chrome + letters(title) * 7.5 + letters(artist) * 6.5 + 24.0,
+    };
+    w.clamp(MIN_W, MAX_W)
 }
 
 /// The expanded form's height for `kind`.
@@ -235,13 +256,18 @@ pub fn expanded_height(kind: Kind) -> f32 {
 /// stands centred [`FULL_SCREEN_LIFT`] above its bottom edge. `Hidden` is the compact rectangle squeezed to no height on the same
 /// bottom edge: the spring grows the island out of the middle island's top from there.
 pub fn rect_for(form: Form, kind: Option<Kind>, anchor: Rect, unit: f32, full_screen: bool) -> Rect {
-    let px = |v: f32| (v * unit).round() as i32;
     let kind = kind.unwrap_or(Kind::Volume);
+    rect_sized(form, kind, compact_width(kind), anchor, unit, full_screen)
+}
+
+/// [`rect_for`] with the compact width given (from [`content_width`]).
+pub fn rect_sized(form: Form, kind: Kind, compact_w: f32, anchor: Rect, unit: f32, full_screen: bool) -> Rect {
+    let px = |v: f32| (v * unit).round() as i32;
     let bottom = if full_screen { anchor.bottom - px(FULL_SCREEN_LIFT) } else { anchor.top - px(GAP) };
     let (w, h) = match form {
-        Form::Hidden => (px(compact_width(kind)), 0),
-        Form::Compact => (px(compact_width(kind)), px(COMPACT_H)),
-        Form::CompactAndMinimal => (px(compact_width(kind)) + px(GAP) + px(MINIMAL_D), px(COMPACT_H)),
+        Form::Hidden => (px(compact_w), 0),
+        Form::Compact => (px(compact_w), px(COMPACT_H)),
+        Form::CompactAndMinimal => (px(compact_w) + px(GAP) + px(MINIMAL_D), px(COMPACT_H)),
         Form::Expanded => (px(EXPANDED_W), px(expanded_height(kind))),
     };
     let centre = (anchor.left + anchor.right) / 2;
@@ -353,6 +379,17 @@ mod tests {
         assert!(!i.tick(2999));
         assert!(i.tick(3000));
         assert_eq!(compact_width(Kind::Music), 320.0);
+    }
+
+    #[test]
+    fn the_island_is_as_wide_as_what_it_says() {
+        let short = content_width(&Activity::Language { code: "TR".into() });
+        let long = content_width(&Activity::Music { title: "A rather long song title".into(), artist: "Some Band".into(), app: "Spotify".into(), playing: true });
+        assert_eq!(short, MIN_W, "a language code: the narrowest island");
+        assert!(long > 300.0 && long <= MAX_W, "{long}");
+        let huge = content_width(&Activity::Music { title: "x".repeat(200), artist: String::new(), app: String::new(), playing: true });
+        assert_eq!(huge, MAX_W, "never wider than the widest");
+        assert_eq!(content_width(&Activity::Volume { level: 0.5, muted: false }), 220.0);
     }
 
     #[test]
