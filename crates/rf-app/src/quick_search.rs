@@ -755,6 +755,7 @@ pub(crate) fn web_url(engine: WebSearch, q: &str) -> String {
         WebSearch::Google => format!("https://www.google.com/search?q={enc}"),
         WebSearch::Bing => format!("https://www.bing.com/search?q={enc}"),
         WebSearch::DuckDuckGo => format!("https://duckduckgo.com/?q={enc}"),
+        WebSearch::Brave => format!("https://search.brave.com/search?q={enc}"),
         WebSearch::Yandex => format!("https://yandex.com/search/?text={enc}"),
     }
 }
@@ -764,6 +765,7 @@ pub(crate) fn engine_name(engine: WebSearch) -> &'static str {
         WebSearch::Google => "Google",
         WebSearch::Bing => "Bing",
         WebSearch::DuckDuckGo => "DuckDuckGo",
+        WebSearch::Brave => "Brave Search",
         WebSearch::Yandex => "Yandex",
     }
 }
@@ -1858,6 +1860,17 @@ mod tests {
     fn web_search_urls() {
         assert_eq!(web_url(WebSearch::Google, "rust gpui"), "https://www.google.com/search?q=rust+gpui");
         assert_eq!(web_url(WebSearch::DuckDuckGo, "ç&="), "https://duckduckgo.com/?q=%C3%A7%26%3D");
+        assert_eq!(web_url(WebSearch::Brave, "rust gpui ç"), "https://search.brave.com/search?q=rust+gpui+%C3%A7");
+    }
+
+    #[test]
+    fn brave_is_kept_in_the_settings_file_by_its_name() {
+        #[derive(serde::Serialize, serde::Deserialize)]
+        struct File {
+            web_search: WebSearch,
+        }
+        assert_eq!(toml::to_string(&File { web_search: WebSearch::Brave }).unwrap().trim(), "web_search = \"brave\"");
+        assert_eq!(toml::from_str::<File>("web_search = \"brave\"").unwrap().web_search, WebSearch::Brave);
     }
 }
 

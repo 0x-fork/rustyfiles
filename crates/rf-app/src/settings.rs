@@ -752,6 +752,7 @@ pub enum WebSearch {
     Google,
     Bing,
     DuckDuckGo,
+    Brave,
     Yandex,
 }
 
