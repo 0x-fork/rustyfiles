@@ -3203,4 +3203,6 @@ pub const EN: &[(&str, &str)] = &[
     ("Üstten alta", "Top to bottom"),
     ("Sağdan sola", "Right to left"),
     ("Soldan sağa", "Left to right"),
+    ("Auto-play videos in preview", "Auto-play videos in preview"),
+    ("Automatically start playing video files when selected in the preview pane", "Automatically start playing video files when selected in the preview pane"),
 ];
