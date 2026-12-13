@@ -5,9 +5,9 @@
 //! options, system, Device Manager, network connections, Disk Management, Computer Management, Event Viewer, Terminal, Task
 //! Manager, Settings, Run), plus Services, the Control Panel and rustyfiles' own settings and file manager, and the power menu.
 //!
-//! THE WINDOW (issue 156): the menu lives in a pop-up window of its own above the Start button (`popup_win`), like the dock's
+//! THE WINDOW (issue 156): the menu lives in a pop-up window of its own above the left island (`popup_win`), like the dock's
 //! app and island menus, instead of opening the Start panel behind it. It works both when rustyfiles' own Start panel is on
-//! and when it is off.
+//! and when it is off. It is placed as that panel is, lined up with the island's left edge (`place_rect`).
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -19,11 +19,11 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rf_win::apps::App as AppEntry;
-use rf_win::dock::layout::Rect;
+use rf_win::dock::layout::{DockEdge, Rect};
 use rf_win::dock::panel::{self as geo, CloseCause};
 use rf_win::dock::power::{self, Action as PowerAction, Menu as PowerMenu, Step as PowerStep};
-use rf_win::dock::preview as place;
 use rf_win::dock::startapps;
+use rf_win::dock::startpage::room_above;
 
 use super::backdrop::IslandGlass;
 use super::host::{self, Kind, MonId};
@@ -126,8 +126,9 @@ fn scroll_child_index(rows: &[Row], row_ix: usize) -> usize {
 struct Basis {
     scale: f32,
     work: Rect,
-    glass_edge: i32,
-    dock_k: f32,
+    /// The left island's glass at rest (device px), as a panel is placed by it.
+    glass: Rect,
+    edge: DockEdge,
 }
 
 struct Made {
@@ -144,7 +145,6 @@ struct MenuHost {
     rect: Rect,
     basis: Option<Basis>,
     mon: Option<MonId>,
-    anchor_x: i32,
     previous: isize,
     opened_at: Option<Instant>,
     been_front: bool,
@@ -184,42 +184,40 @@ pub fn shutdown(cx: &mut App) {
 }
 
 /// Opens the Start button's right-click menu above the left island (issue 156). Safe from a click handler.
-pub fn open(mon: MonId, anchor_x: f32, glass: Rc<RefCell<IslandGlass>>, cx: &mut App) {
+pub fn open(mon: MonId, glass: Rc<RefCell<IslandGlass>>, cx: &mut App) {
     cx.spawn(async move |cx| {
-        cx.update(|cx| open_now(mon, anchor_x, glass, cx));
+        cx.update(|cx| open_now(mon, glass, cx));
     })
     .detach();
 }
 
 fn basis_of(mon: MonId, cx: &App) -> Option<Basis> {
     let (scale, work) = host::monitor_work(cx)?;
-    let glass = host::current_glass_rect_on(mon, Kind::Left, cx)?;
-    let glass_edge = if host::vertical(cx) { glass.left } else { glass.top };
-    let dock_k = host::side_size_on(mon, cx);
-    Some(Basis { scale, work, glass_edge, dock_k })
+    let glass = host::visible_glass_rect_on(mon, Kind::Left, cx)?;
+    Some(Basis { scale, work, glass, edge: host::dock_edge(cx) })
 }
 
-fn room_of(basis: Basis, vertical: bool) -> f32 {
-    if vertical {
-        basis.work.height() as f32 / basis.scale.max(0.01)
-    } else {
-        place::room_above(basis.glass_edge, basis.scale, basis.dock_k, basis.work)
+/// The height the menu may have (logical px): the room above the island, or beside a vertical dock the work area's height (what
+/// `place_rect` shortens a taller menu to).
+fn room_of(basis: Basis) -> f32 {
+    match basis.edge {
+        DockEdge::Bottom => room_above(basis.glass.top, basis.work.top, basis.scale, geo::GAP),
+        DockEdge::Right => basis.work.height() as f32 / basis.scale.max(0.01),
     }
 }
 
-fn place_rect(basis: Basis, anchor_x: i32, size: (f32, f32), vertical: bool) -> Rect {
-    if vertical {
-        place::beside_icon(anchor_x, basis.glass_edge, size, basis.scale, basis.dock_k, basis.work)
-    } else {
-        place::above_icon(anchor_x, basis.glass_edge, size, basis.scale, basis.dock_k, basis.work)
-    }
+/// Where the menu goes (device px): where the Start panel the same button opens goes, above the left island and lined up with its
+/// left edge (beside a vertical dock, with its top edge). Centred on the logo, it was pushed against the monitor's edge: the logo is
+/// nearer to that edge than half the menu's width.
+fn place_rect(basis: Basis, size: (f32, f32)) -> Rect {
+    geo::place_on_edge(basis.glass, size, basis.scale, geo::Side::Left, basis.work, basis.edge)
 }
 
 fn on_window_close(cx: &mut App) {
     close(CloseCause::WindowClose, cx);
 }
 
-fn open_now(mon: MonId, anchor_x: f32, glass: Rc<RefCell<IslandGlass>>, cx: &mut App) {
+fn open_now(mon: MonId, glass: Rc<RefCell<IslandGlass>>, cx: &mut App) {
     if host::is_fullscreen(cx) {
         return;
     }
@@ -255,8 +253,6 @@ fn open_now(mon: MonId, anchor_x: f32, glass: Rc<RefCell<IslandGlass>>, cx: &mut
         }
     };
     let dark = glass.borrow().dark();
-    let anchor_x = anchor_x.round() as i32;
-    let vertical = host::vertical(cx);
     let serial = {
         let was_open = cx.try_global::<MenuHost>().is_some_and(|h| h.open);
         let p = host_g(cx);
@@ -270,10 +266,9 @@ fn open_now(mon: MonId, anchor_x: f32, glass: Rc<RefCell<IslandGlass>>, cx: &mut
         p.mouse_was_down = geo::any_button_down();
         p.basis = Some(basis);
         p.mon = Some(mon);
-        p.anchor_x = anchor_x;
         p.serial
     };
-    let room = room_of(basis, vertical);
+    let room = room_of(basis);
     let max_w = (basis.work.width() as f32 / basis.scale.max(0.01) - 16.0).max(MIN_WIDTH);
     let size = handle
         .update(cx, |v, window, cx| {
@@ -281,7 +276,7 @@ fn open_now(mon: MonId, anchor_x: f32, glass: Rc<RefCell<IslandGlass>>, cx: &mut
             v.desired_size(room, max_w, window)
         })
         .unwrap_or((MIN_WIDTH, 300.0));
-    let rect = place_rect(basis, anchor_x, size, vertical);
+    let rect = place_rect(basis, size);
     host_g(cx).rect = rect;
     cx.spawn(async move |cx| {
         rf_win::window::set_dark_mode(hwnd, dark);
@@ -306,8 +301,8 @@ fn open_now(mon: MonId, anchor_x: f32, glass: Rc<RefCell<IslandGlass>>, cx: &mut
 fn reposition_to(size: (f32, f32), cx: &mut App) {
     let Some(h) = cx.try_global::<MenuHost>() else { return };
     let (Some(made), true, Some(basis)) = (h.made.as_ref(), h.open, h.basis) else { return };
-    let (hwnd, anchor_x) = (made.hwnd, h.anchor_x);
-    let rect = place_rect(basis, anchor_x, size, host::vertical(cx));
+    let hwnd = made.hwnd;
+    let rect = place_rect(basis, size);
     if cx.global::<MenuHost>().rect == rect {
         return;
     }
@@ -530,7 +525,7 @@ impl MenuView {
             self._grace = None;
         }
         if let Some(basis) = cx.try_global::<MenuHost>().and_then(|h| h.basis) {
-            let room = room_of(basis, host::vertical(cx));
+            let room = room_of(basis);
             let max_w = (basis.work.width() as f32 / basis.scale.max(0.01) - 16.0).max(MIN_WIDTH);
             let size = self.desired_size(room, max_w, window);
             cx.defer(move |cx| reposition_to(size, cx));

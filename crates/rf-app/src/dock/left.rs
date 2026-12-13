@@ -459,18 +459,13 @@ impl Render for LeftIsland {
             .child(canvas(|_, _, _| (), move |bounds, _, window, _| pointer_probe(me, bounds, window)).absolute().size_full())
             .on_mouse_down(MouseButton::Left, cx.listener(|me, _, _, cx| me.logo_press(cx)))
             // A right click opens the Start button's own menu of system tools in a standalone pop-up window (issue 156).
-            .on_mouse_up(MouseButton::Right, move |ev: &MouseUpEvent, window, cx| {
+            .on_mouse_up(MouseButton::Right, move |ev: &MouseUpEvent, _, cx| {
                 // Shift+Right-click anywhere on the island opens the dock's own menu instead of Start's.
                 if ev.modifiers.shift {
                     return;
                 }
                 cx.stop_propagation();
-                let anchor_x = if super::host::vertical(cx) {
-                    (f32::from(window.bounds().origin.y) + f32::from(ev.position.y)) * window.scale_factor()
-                } else {
-                    (f32::from(window.bounds().origin.x) + f32::from(ev.position.x)) * window.scale_factor()
-                };
-                super::sys_menu::open(mon, anchor_x, logo_glass.clone(), cx);
+                super::sys_menu::open(mon, logo_glass.clone(), cx);
             })
             .on_mouse_up(MouseButton::Left, cx.listener(|me, _, _, cx| me.logo_release(true, cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|me, _, _, cx| me.logo_release(false, cx)))
