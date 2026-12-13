@@ -4348,6 +4348,12 @@ impl Workspace {
     /// Renames a folder of the sidebar or the folder tree (its menu's Rename, issue 53): asks the new name, renames it off the
     /// interface's thread, and keeps what pointed at it (a pin, its tags, a tab inside it) pointing at it.
     fn rename_place(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        // (an SFTP pin is only browsed: handed to Windows' rename, its address was taken for a web page and Windows answered with
+        // its own "a file with the same name" dialog, Discord 2026-12-13)
+        if rf_win::sftp::is_sftp(&path) {
+            crate::shell_view::sftp_read_only_notice(cx);
+            return;
+        }
         let Some(old) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else { return };
         let me = cx.entity().downgrade();
         crate::prompt::show(
