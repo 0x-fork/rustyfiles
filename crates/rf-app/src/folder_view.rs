@@ -7351,7 +7351,7 @@ impl FolderView {
 
     /// The Name column is about a third of the list by default in the Explorer look; otherwise the other columns leave the spare room.
     fn name_fixed(&self, cx: &App) -> Option<f32> {
-        self.name_live.or_else(|| {
+        let w = self.name_live.or_else(|| {
             let w = self.col_prefs(cx).name_width;
             if w > 0 {
                 Some(f32::from(w))
@@ -7360,7 +7360,10 @@ impl FolderView {
             } else {
                 None
             }
-        })
+        })?;
+        // A width saved in a wider pane is capped to this one, as the drag and the fit cap it.
+        let most = f32::from(self.content_width) - 20. - self.gutter() - 60.;
+        Some(if self.content_width > px(0.) { w.min(most.max(120.)) } else { w })
     }
 
     /// The Name column's width now, after its saved and live widths are considered.
