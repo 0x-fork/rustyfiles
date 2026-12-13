@@ -3156,5 +3156,7 @@
  "31e2a9df": "Carpetas y Win+E en rustyfiles",
  "2211df2d": "Más el Dock, Inicio y el escritorio",
  "e68f011d": "El Explorador de archivos no se inicia",
- "fc0601e9": "Los interruptores no coinciden con ningún modo"
+ "fc0601e9": "Los interruptores no coinciden con ningún modo",
+ "d699e5a6": "Mantener el Dock fino al pasar el cursor",
+ "5e7863f1": "Activado: cuando hay una ventana maximizada, el Dock no vuelve a su altura completa al pasar el cursor por la isla central. La ampliación de iconos sigue controlándose por separado."
 }

@@ -1594,6 +1594,8 @@ pub struct Settings {
     /// While a window is maximised on the dock's monitor the middle island drops to the side islands' height, the band it reserves
     /// shrinks with it, and it grows back when the pointer comes near (on; the dock itself is opt-in). Off: the dock of before.
     pub dock_thin_when_maximized: bool,
+    /// Keep a thin middle island thin under the pointer while a maximised window stands on its band (off; magnification still works).
+    pub dock_keep_thin_on_hover: bool,
     /// Opt-in: contract the middle island horizontally while thin.
     pub dock_compact_when_thin: bool,
     /// The Start panel shows "Önerilenler" (the documents opened most recently) under the pinned apps (on). Off: the section is not
@@ -2069,6 +2071,7 @@ impl Default for Settings {
             dock_app_menu: true,
             dock_gap_menu: false,
             dock_thin_when_maximized: true,
+            dock_keep_thin_on_hover: false,
             dock_compact_when_thin: false,
             dock_start_recommended: true,
             // on: the Start panel grows out of the island; the switch on the Dock page turns it off

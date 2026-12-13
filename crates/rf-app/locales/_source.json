@@ -19161,5 +19161,17 @@
   "key": "Anahtarlar bir moda uymuyor",
   "tr": "Anahtarlar bir moda uymuyor",
   "en": "The switches match no mode"
+ },
+ {
+  "id": "d699e5a6",
+  "key": "İşaretçi üzerindeyken ince kalsın",
+  "tr": "İşaretçi üzerindeyken ince kalsın",
+  "en": "Keep the dock thin under the pointer"
+ },
+ {
+  "id": "5e7863f1",
+  "key": "Açıkken, büyütülmüş bir pencere varken fare orta adaya gelse bile dock tam yüksekliğe dönmez. Simge büyütme ayarı etkilenmez.",
+  "tr": "Açıkken, büyütülmüş bir pencere varken fare orta adaya gelse bile dock tam yüksekliğe dönmez. Simge büyütme ayarı etkilenmez.",
+  "en": "When on, the dock does not return to full height when the pointer reaches the middle island while a window is maximized. Icon magnification remains controlled by its own setting."
  }
 ]
