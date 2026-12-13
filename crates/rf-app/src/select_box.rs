@@ -313,22 +313,21 @@ impl SelectView {
         let focus = cx.focus_handle();
         // Settings › Appearance › "Text size": a window of its own does not get the main window's base size, which its texts are given in
         window.set_rem_size(px(crate::settings::text_rem()));
-        let mut subs = vec![cx.observe_window_activation(window, |this: &mut Self, window, cx| {
-            if !window.is_window_active() {
-                let wid = window.window_handle().window_id();
-                if crate::fluent_menu::is_open_for(wid, cx) {
-                    let weak = cx.entity().downgrade();
-                    crate::fluent_menu::on_dismiss_for(
-                        wid,
-                        move |cx| {
-                            let _ = weak.update(cx, |this, cx| this.dismiss(cx));
-                        },
-                        cx,
-                    );
-                    return;
-                }
-                this.dismiss(cx);
+        // (not while a screenshot is being taken: see `fluent_menu::observe_lost`)
+        let mut subs = vec![crate::fluent_menu::observe_lost(window, cx, |this: &mut Self, window, cx| {
+            let wid = window.window_handle().window_id();
+            if crate::fluent_menu::is_open_for(wid, cx) {
+                let weak = cx.entity().downgrade();
+                crate::fluent_menu::on_dismiss_for(
+                    wid,
+                    move |cx| {
+                        let _ = weak.update(cx, |this, cx| this.dismiss(cx));
+                    },
+                    cx,
+                );
+                return;
             }
+            this.dismiss(cx);
         })];
         let search = search.then(|| {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Ara")));
