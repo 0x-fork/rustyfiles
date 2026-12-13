@@ -528,6 +528,16 @@ pub(crate) fn clear_affinity(hwnd: isize) {
     }
 }
 
+/// Lifts a leftover capture exclusion from a window that has no glass now: a popup opened without glass (the Dock's solid look) kept the
+/// flag its earlier glass gave it when the engine no longer held it, and was missing from screen sharing (issue 2125, measured by
+/// svqeh: 0x11 on Start with no glass attached). A window still registered with [`exclude_from_capture`] gets it again with the next
+/// glass, as before.
+pub fn lift_leftover_exclusion(hwnd: isize) {
+    if hwnd != 0 && !matches!(state(hwnd), GlassState::Starting | GlassState::Running) {
+        clear_affinity(hwnd);
+    }
+}
+
 /// Lifts the registered windows' exclusion once no window has glass any more.
 fn lift_extras_if_idle() {
     if !any_active() {
