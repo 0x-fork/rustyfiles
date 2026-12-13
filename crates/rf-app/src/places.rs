@@ -109,6 +109,8 @@ pub struct Pinned {
     pub title: String,
     pub path: PathBuf,
     pub icon: L,
+    /// A shell item ("::{CLSID}") whose picture the Windows look shows instead of the folder's, as Explorer does for cloud folders.
+    pub shell_icon: Option<String>,
 }
 
 #[derive(Clone)]
@@ -348,27 +350,33 @@ fn same_folder(a: &std::path::Path, b: &std::path::Path) -> bool {
 /// Cloud folders (OneDrive, Dropbox, iCloud, Google Drive) and WSL distributions.
 fn load_cloud_and_wsl() -> Vec<Pinned> {
     let mut out = Vec::new();
-    let mut add = |title: String, path: PathBuf, icon: L| {
+    let mut add = |title: String, path: PathBuf, icon: L, shell_icon: Option<String>| {
         // (one folder written two ways is one row: issue 987, Nextcloud registers each account twice, once with a trailing
         // separator; both rows were listed and both lit up when one was open)
         if !path.is_dir() {
             return;
         }
         match out.iter_mut().find(|p: &&mut Pinned| same_folder(&p.path, &path)) {
-            // (the longer name says more: "Nextcloud - cloud.example.com - User" over a bare "Nextcloud")
-            Some(known) if title.chars().count() > known.title.chars().count() => known.title = title,
-            Some(_) => {}
-            None => out.push(Pinned { title, path, icon }),
+            Some(known) => {
+                // (the longer name says more: "Nextcloud - cloud.example.com - User" over a bare "Nextcloud")
+                if title.chars().count() > known.title.chars().count() {
+                    known.title = title;
+                }
+                if known.shell_icon.is_none() {
+                    known.shell_icon = shell_icon;
+                }
+            }
+            None => out.push(Pinned { title, path, icon, shell_icon }),
         }
     };
     for (var, title) in [("OneDriveConsumer", "OneDrive"), ("OneDriveCommercial", "OneDrive (İş)"), ("OneDrive", "OneDrive")] {
         if let Some(v) = std::env::var_os(var) {
-            add(title.into(), PathBuf::from(v), L::Cloud);
+            add(title.into(), PathBuf::from(v), L::Cloud, None);
         }
     }
     if let Some(home) = dirs::home_dir() {
-        add("iCloud Drive".into(), home.join("iCloudDrive"), L::Cloud);
-        add("Dropbox".into(), home.join("Dropbox"), L::Cloud);
+        add("iCloud Drive".into(), home.join("iCloudDrive"), L::Cloud, None);
+        add("Dropbox".into(), home.join("Dropbox"), L::Cloud, None);
     }
     if let Some(local) = dirs::data_local_dir() {
         // Dropbox records its real location in info.json
@@ -376,22 +384,25 @@ fn load_cloud_and_wsl() -> Vec<Pinned> {
             if let Some(i) = t.find("\"path\": \"") {
                 let rest = &t[i + 9..];
                 if let Some(j) = rest.find('"') {
-                    add("Dropbox".into(), PathBuf::from(rest[..j].replace("\\\\", "\\")), L::Cloud);
+                    add("Dropbox".into(), PathBuf::from(rest[..j].replace("\\\\", "\\")), L::Cloud, None);
                 }
             }
         }
     }
     for letter in ['G', 'H'] {
-        add("Google Drive".into(), PathBuf::from(format!("{letter}:\\My Drive")), L::Cloud);
+        add("Google Drive".into(), PathBuf::from(format!("{letter}:\\My Drive")), L::Cloud, None);
     }
     // every other sync root Windows knows (issue 141: Proton Drive, pCloud, Nextcloud, Box, MEGA ...), as Explorer lists them; one
-    // that is already in the list above (OneDrive) stays as it is
-    for r in rf_win::syncroots::list() {
-        add(r.name, r.path, L::Cloud);
+    // that is already in the list above (OneDrive) stays as it is. Each with its navigation-pane item's picture, as in Explorer.
+    let roots = rf_win::syncroots::list();
+    for r in &roots {
+        add(r.name.clone(), r.path.clone(), L::Cloud, r.shell_item());
     }
-    // and the folders a client pins to Explorer's navigation pane itself (MEGA's sync folders)
-    for r in rf_win::syncroots::pinned_folders() {
-        add(r.name, r.path, L::Cloud);
+    // and the folders a client pins to Explorer's navigation pane itself (MEGA's sync folders), but not a root's own item (Proton
+    // Drive pins its account folder, which holds its root "My files")
+    for r in rf_win::syncroots::without_root_items(rf_win::syncroots::pinned_folders(), &roots) {
+        let shell_icon = r.shell_item();
+        add(r.name, r.path, L::Cloud, shell_icon);
     }
     // WSL distributions registered for this user
     if let Ok(lxss) = windows_registry::CURRENT_USER.open(r"Software\Microsoft\Windows\CurrentVersion\Lxss") {
@@ -400,7 +411,7 @@ fn load_cloud_and_wsl() -> Vec<Pinned> {
                 if let Ok(d) = lxss.open(&k) {
                     if let Ok(name) = d.get_string("DistributionName") {
                         let path = PathBuf::from(format!(r"\\wsl.localhost\{name}"));
-                        out.push(Pinned { title: format!("WSL: {name}"), path, icon: L::SquareTerminal });
+                        out.push(Pinned { title: format!("WSL: {name}"), path, icon: L::SquareTerminal, shell_icon: None });
                     }
                 }
             }
@@ -691,20 +702,21 @@ impl Places {
             let known = rf_win::known_folders();
             // (SHGetKnownFolderPath: a folder moved to another drive or into a sync folder is found where it is now)
             let user_folders: Vec<(KnownFolder, Pinned)> =
-                known.iter().map(|(k, path)| (*k, Pinned { title: k.title().to_string(), path: path.clone(), icon: known_icon(*k) })).collect();
+                known.iter().map(|(k, path)| (*k, Pinned { title: k.title().to_string(), path: path.clone(), icon: known_icon(*k), shell_icon: None })).collect();
             let pinned = match user_pins {
                 None => known
                     .into_iter()
-                    .map(|(k, path)| Pinned { title: k.title().to_string(), path, icon: known_icon(k) })
+                    .map(|(k, path)| Pinned { title: k.title().to_string(), path, icon: known_icon(k), shell_icon: None })
                     .collect::<Vec<_>>(),
                 Some(paths) => paths
                     .into_iter()
                     .map(|path| match known.iter().find(|(_, p)| *p == path) {
-                        Some((k, _)) => Pinned { title: k.title().to_string(), path, icon: known_icon(*k) },
+                        Some((k, _)) => Pinned { title: k.title().to_string(), path, icon: known_icon(*k), shell_icon: None },
                         None => Pinned {
                             title: rf_core::history::pin_name(&path),
                             path,
                             icon: L::Folder,
+                            shell_icon: None,
                         },
                     })
                     .collect(),

@@ -5668,8 +5668,9 @@ impl Workspace {
     }
 
     /// [`sidebar_item`](Self::sidebar_item) whose picture in the Windows look is the one of `shell_icon` (a name the shell takes)
-    /// instead of the target's: the user folders section gives their "This PC" items. Only there: a pinned folder keeps the picture
-    /// of its path, which is the one a user sets in its Properties (the "This PC" item does not show that one).
+    /// instead of the target's: the user folders section gives their "This PC" items, a cloud folder its navigation-pane item. Only
+    /// there: a pinned folder keeps the picture of its path, which is the one a user sets in its Properties (the "This PC" item does
+    /// not show that one).
     fn sidebar_item_with_shell_icon(
         &self,
         id: ElementId,
@@ -5683,7 +5684,7 @@ impl Workspace {
         p: &Palette,
         cx: &mut Context<Self>,
         theme_names: &'static [&'static str],
-        shell_icon: Option<&'static str>,
+        shell_icon: Option<&str>,
     ) -> impl IntoElement + use<> {
         let target2 = target.clone();
         let target3 = target.clone();
@@ -6502,7 +6503,21 @@ impl Workspace {
                 let loc = Location::Path(c.path.clone());
                 let active = cur == loc;
                 let names: &'static [&'static str] = if c.title.starts_with("WSL:") { &["utilities-terminal", "terminal"] } else { &["folder-cloud", "folder-remote"] };
-                col = col.child(self.sidebar_item(("sb-cloud", i).into(), c.icon, p.accent, crate::i18n::td(&c.title), loc, active, false, None, p, cx, names));
+                // a sync root shows its provider's picture in the Windows look
+                col = col.child(self.sidebar_item_with_shell_icon(
+                    ("sb-cloud", i).into(),
+                    c.icon,
+                    p.accent,
+                    crate::i18n::td(&c.title),
+                    loc,
+                    active,
+                    false,
+                    None,
+                    p,
+                    cx,
+                    names,
+                    c.shell_icon.as_deref(),
+                ));
             }
         }
         let libraries = self.places.read(cx).libraries.clone();
@@ -9745,7 +9760,7 @@ mod hidden_places_tests {
 
     #[test]
     fn a_place_hidden_on_its_own_leaves_the_others() {
-        let place = |p: &str| Pinned { title: p.into(), path: p.into(), icon: L::Cloud };
+        let place = |p: &str| Pinned { title: p.into(), path: p.into(), icon: L::Cloud, shell_icon: None };
         let all = vec![place(r"C:\Users\u\OneDrive"), place(r"C:\Users\u\Proton Drive"), place(r"\wsl.localhost\Ubuntu")];
         let shown = visible_places(all.clone(), &[r"c:\users\u\onedrive".into()]);
         let paths: Vec<_> = shown.iter().map(|p| p.path.to_string_lossy().into_owned()).collect();
