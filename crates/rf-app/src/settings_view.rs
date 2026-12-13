@@ -1608,18 +1608,60 @@ fn run_mode_card(p: &Palette, s: &Settings) -> AnyElement {
         Some(Mode::Shell) => t!("Oturum açınca Explorer hiç başlamaz; masaüstü, Dock, Başlat ve klasörler rustyfiles'tan gelir."),
         None => t!("Anahtarlarınız (Başlangıç ve Dock ve kabuk sayfalarında) bu modlardan birine uymuyor. Bir mod seçmek onları birlikte değiştirir."),
     };
-    let label = now.map_or(t!("Özel"), run_mode_name);
-    let modes: Vec<Mode> = Mode::ALL.into_iter().filter(|m| *m != Mode::Shell || guard.is_some()).collect();
-    let control = select_box("run-mode", p, label, move |_| {
-        modes
-            .iter()
-            .map(|&m| {
-                let guard = guard.clone();
-                Choice::new(run_mode_name(m), now == Some(m), move |window, cx| choose_run_mode(m, facts, guard.clone(), window, cx))
-            })
-            .collect()
-    });
-    card(p, L::AppWindow, t!("rustyfiles nasıl çalışsın"), Some(desc), control)
+    // one box per mode, side by side (wrapping on a narrow window); "Custom" is a box of its own, shown only while the switches make
+    // no mode: it says where the window stands and is not something to pick
+    let pp = *p;
+    let tile = move |id: &'static str, icon: L, name: &'static str, line: &'static str, selected: bool| {
+        div()
+            .id(id)
+            .px_3()
+            .py_2p5()
+            .rounded(theme::RADIUS)
+            .border_1()
+            .border_color(if selected { pp.accent } else { pp.border })
+            .when(selected, |d| d.bg(pp.accent.opacity(0.14)))
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_start()
+                            .child(Icon::new(icon).size(px(15.)).mt(px(2.)).flex_shrink_0().text_color(if selected { pp.accent } else { pp.text }))
+                            .child(div().flex_1().min_w_0().text_sm().child(name)),
+                    )
+                    .child(div().text_xs().text_color(pp.text_secondary).child(line)),
+            )
+    };
+    let mut tiles: Vec<AnyElement> = Vec::new();
+    for m in Mode::ALL.into_iter().filter(|m| *m != Mode::Shell || guard.is_some()) {
+        let (id, icon, line) = match m {
+            Mode::Beside => ("run-mode-beside", L::AppWindow, t!("Yalnızca uygulama")),
+            Mode::Instead => ("run-mode-instead", L::FolderOpen, t!("Klasörler ve Win+E rustyfiles'ta")),
+            Mode::WithDock => ("run-mode-dock", L::PanelBottom, t!("Ayrıca Dock, Başlat ve masaüstü")),
+            Mode::Shell => ("run-mode-shell", L::Monitor, t!("Explorer hiç başlamaz")),
+        };
+        let selected = now == Some(m);
+        let guard = guard.clone();
+        tiles.push(
+            tile(id, icon, run_mode_name(m), line, selected)
+                .when(!selected, |d| d.cursor_pointer().hover(move |st| st.bg(pp.accent.opacity(0.06))))
+                .on_click(move |_, window, cx| {
+                    if !selected {
+                        choose_run_mode(m, facts, guard.clone(), window, cx);
+                    }
+                })
+                .into_any_element(),
+        );
+    }
+    if now.is_none() {
+        tiles.push(tile("run-mode-custom", L::SlidersHorizontal, t!("Özel"), t!("Anahtarlar bir moda uymuyor"), true).into_any_element());
+    }
+    shell(p)
+        .child(card_body(p, L::AppWindow, t!("rustyfiles nasıl çalışsın").into(), Some(desc.into()), None))
+        // (equal columns, so the boxes line up: two of them a row for the four modes, three when "Custom" is a fifth)
+        .child(div().grid().grid_cols(if tiles.len() > 4 { 3 } else { 2 }).gap_2().px_4().pb_4().children(tiles))
+        .into_any_element()
 }
 
 /// Sets what a mode of [`run_mode_card`] changes: the plain settings at once, what lives in Windows' registry off this thread, the

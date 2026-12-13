@@ -3160,4 +3160,9 @@ pub const EN: &[(&str, &str)] = &[
     ("Özel", "Custom"),
     ("Yılbaşı süsleri hazır: Dock'ta kar, arama kutularında buz. Açmak ister misin?", "New Year's decorations are ready: snow on the Dock, ice on the search fields. Turn them on?"),
     ("Süsleri aç", "Turn them on"),
+    ("Yalnızca uygulama", "Just the app"),
+    ("Klasörler ve Win+E rustyfiles'ta", "Folders and Win+E in rustyfiles"),
+    ("Ayrıca Dock, Başlat ve masaüstü", "Plus the Dock, Start and desktop"),
+    ("Explorer hiç başlamaz", "Explorer doesn't start"),
+    ("Anahtarlar bir moda uymuyor", "The switches match no mode"),
 ];
