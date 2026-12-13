@@ -1760,6 +1760,9 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
                 }
             } else if archive == nil && rows.count == 1 && DiskImages.isDiskImage(u) {
                 onOpenDiskImage?(u)
+            } else if archive == nil, rows.count == 1, let target = FinderAlias.folder(u) {
+                // a Finder alias of a folder opens that folder here, not in Finder (issue 2344)
+                (AppSettings.foldersInNewTab ? onOpenInNewTab : onOpenFolder)?(target)
             } else {
                 files.append(u)
             }
@@ -1860,7 +1863,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     func sideColumnMenu(_ u: URL, isDir: Bool, isPackage: Bool) -> NSMenu {
         let b = MenuBuilder()
         b.add(String(localized: "Open"), "folder-open") { [weak self] in
-            if isDir && !isPackage { self?.onOpenFolder?(u) } else { NSWorkspace.shared.open(u) }
+            if isDir && !isPackage { self?.onOpenFolder?(u) } else if let target = FinderAlias.folder(u) { self?.onOpenFolder?(target) } else { NSWorkspace.shared.open(u) }
         }
         if isPackage {
             b.add(String(localized: "Show Package Contents"), "folder-open") { [weak self] in self?.onOpenFolder?(u) }

@@ -349,7 +349,7 @@ enum SelfTest {
                             ArchiveDrag.current = nil
                             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                                 check(fm.fileExists(atPath: d.appendingPathComponent("inner/note.txt").path), "a folder dragged out of an archive arrives whole")
-                                unreadable(root) { links(root) { inside(root) { dualPaneMove(root) { closedWindowFreed(root) { besideName(root) { replacedPicture(root) { finish(root) } } } } } } }
+                                unreadable(root) { links(root) { inside(root) { dualPaneMove(root) { closedWindowFreed(root) { besideName(root) { replacedPicture(root) { folderAlias(root) { finish(root) } } } } } } } }
                             }
                         }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
@@ -661,6 +661,48 @@ enum SelfTest {
             try? png(.blue, side: 96).write(to: file, options: .atomic)
             waitUntil({ (blueness() ?? 0) > 0.5 }) { blue in
                 check(blue, "a picture replaced in place shows its new thumbnail (issue 1976)")
+                wc.close()
+                done()
+            }
+        }
+    }
+
+    /// 19. a Finder alias of a folder opens that folder here, not in Finder (issue 2344): an alias is
+    /// a file of its own, so it was handed to NSWorkspace like any document.
+    private static func folderAlias(_ root: URL, then done: @escaping () -> Void) {
+        let dir = root.appendingPathComponent("folder-alias")
+        let target = dir.appendingPathComponent("target")
+        try? FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        guard let alias = try? FileOps.makeAlias(target, in: dir) else {
+            check(false, "an alias of a folder can be made")
+            return done()
+        }
+        check(FinderAlias.folder(alias)?.standardizedFileURL == target.standardizedFileURL && FinderAlias.folder(target) == nil,
+              "a folder's alias resolves to the folder, the folder itself is no alias")
+        let wc = AppDelegate.shared.openWindow(at: dir)
+        let d = UserDefaults.standard, was = d.object(forKey: "viewMode")
+        wc.list.setViewMode(.details)
+        if let was { d.set(was, forKey: "viewMode") } else { d.removeObject(forKey: "viewMode") }
+        // the user's own settings are used: put this one back as it was
+        let newTab = d.object(forKey: "foldersInNewTab")
+        AppSettings.foldersInNewTab = false
+        func waitUntil(_ ready: @escaping () -> Bool, then next: @escaping (Bool) -> Void) {
+            let deadline = Date().addingTimeInterval(6)
+            func poll() {
+                if ready() { return next(true) }
+                if Date() >= deadline { return next(false) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { MainActor.assumeIsolated { poll() } }
+            }
+            poll()
+        }
+        waitUntil({ wc.list.folder?.rowOf(name: alias.lastPathComponent) != nil }) { listed in
+            if listed, let row = wc.list.folder?.rowOf(name: alias.lastPathComponent) {
+                wc.list.table.selectRowIndexes(IndexSet(integer: Int(row)), byExtendingSelection: false)
+                wc.list.openSelected()
+            }
+            waitUntil({ wc.list.url?.standardizedFileURL == target.standardizedFileURL }) { opened in
+                check(listed && opened, "opening a folder's alias opens the folder here (issue 2344)")
+                if let newTab { d.set(newTab, forKey: "foldersInNewTab") } else { d.removeObject(forKey: "foldersInNewTab") }
                 wc.close()
                 done()
             }
