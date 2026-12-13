@@ -2035,6 +2035,10 @@ impl FolderView {
         if let (Location::RecycleBin, Some(rv)) = (self.location(), self.recycle.clone()) {
             rv.update(cx, |r, cx| r.reload(cx));
         }
+        // (the disk analysis measures again: issue 2172)
+        if let (Location::DiskUsage(_), Some(dv)) = (self.location(), self.disk_usage.clone()) {
+            dv.update(cx, |d, cx| d.rescan(cx));
+        }
     }
 
     /// A drive that could not be read because BitLocker keeps it locked: Windows' own unlock window opens, as from Explorer, and
