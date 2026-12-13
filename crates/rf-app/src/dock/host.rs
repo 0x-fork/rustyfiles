@@ -889,7 +889,9 @@ pub fn side_drop_for(tall: bool, full_px: i32, unit: f32, side_unit: f32, sq: &S
 pub fn set_side_squeeze(mon: MonId, sq: &Squeeze, cx: &mut App) {
     let Some(host) = host_mut(cx) else { return };
     let edge = host.prefs.position;
-    let tall = host.prefs.side_tall || edge == DockEdge::Right;
+    // (a vertical dock's side islands are columns as wide as the middle island at rest and keep that width while the dock is thin:
+    // the date needs it, see `size_pref::band_thickness_for`)
+    let tall = host.prefs.side_tall && edge != DockEdge::Right;
     let Some(dock) = host.dock_mut(mon) else { return };
     let Some(geo) = dock.geo else { return };
     let drop = side_drop_for(tall, layout::edge_axes(geo.glass(Kind::Left), edge).height(), geo.unit, geo.side_unit, sq);
@@ -938,7 +940,8 @@ pub fn request_layout(cx: &mut App) {
     let squeezes: Vec<(MonId, Squeeze)> = cx.try_global::<Host>().map(|h| h.docks.iter().map(|d| (d.id, super::thin::squeeze(d.id, cx))).collect()).unwrap_or_default();
     let Some(host) = host_mut(cx) else { return };
     let edge = host.prefs.position;
-    let tall = host.prefs.side_tall || edge == DockEdge::Right;
+    // (a vertical dock's side columns are not lowered: see `set_side_squeeze`)
+    let tall = host.prefs.side_tall && edge != DockEdge::Right;
     let mut jobs: Vec<Job> = Vec::new();
     for (id, sq) in squeezes {
         // (what the dock holds depends on the room it has, and the layout on what it holds: the content first)
@@ -3046,9 +3049,10 @@ mod tests {
         // smaller middle (75%: 60 px band) with larger side islands on bottom (150%: 72 px glass + 6 px margins = 78 px)
         assert_eq!(super::band_thickness_for(0.75, 1.5, false, false), 78);
         assert_eq!(super::band_thickness_for(0.75, 1.5, false, true), 78);
-        // vertical right-edge dock at 75% middle with 125% side islands (90 px column + 6 px margins = 96 px; 66 px when thin)
+        // vertical right-edge dock at 75% middle with 125% side islands (90 px column + 6 px margins = 96 px), thin or not: the side
+        // columns keep their width so that the date fits
         assert_eq!(super::band_thickness_for(0.75, 1.25, true, false), 96);
-        assert_eq!(super::band_thickness_for(0.75, 1.25, true, true), 66);
+        assert_eq!(super::band_thickness_for(0.75, 1.25, true, true), 96);
         // tall side islands at 125% (60 px own height) inside a 100% middle dock (72 px full, 48 px thin):
         // going thin stops at 60 px so the enlarged side contents are never clipped
         let drop = super::side_drop_for(true, 72, 1.0, 1.25, &Squeeze::at(0.0));
