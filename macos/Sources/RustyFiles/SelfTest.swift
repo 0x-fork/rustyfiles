@@ -349,7 +349,7 @@ enum SelfTest {
                             ArchiveDrag.current = nil
                             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                                 check(fm.fileExists(atPath: d.appendingPathComponent("inner/note.txt").path), "a folder dragged out of an archive arrives whole")
-                                unreadable(root) { links(root) { inside(root) { dualPaneMove(root) { closedWindowFreed(root) { besideName(root) { replacedPicture(root) { folderAlias(root) { finish(root) } } } } } } } }
+                                unreadable(root) { links(root) { inside(root) { dualPaneMove(root) { closedWindowFreed(root) { besideName(root) { replacedPicture(root) { folderAlias(root) { ownFolderIcon(root) { finish(root) } } } } } } } } }
                             }
                         }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
@@ -707,5 +707,26 @@ enum SelfTest {
                 done()
             }
         }
+    }
+
+    /// 20. a folder given an icon of its own in Finder shows it, a plain folder the plain icon (issue 2343).
+    private static func ownFolderIcon(_ root: URL, then done: @escaping () -> Void) {
+        let dir = root.appendingPathComponent("own-icon")
+        let fm = FileManager.default
+        for name in ["custom", "plain"] { try? fm.createDirectory(at: dir.appendingPathComponent(name), withIntermediateDirectories: true) }
+        let custom = dir.appendingPathComponent("custom").path, plain = dir.appendingPathComponent("plain").path
+        let picture = NSImage(size: NSSize(width: 64, height: 64), flipped: false) { r in NSColor.systemPink.setFill(); r.fill(); return true }
+        let set = NSWorkspace.shared.setIcon(picture, forFile: custom, options: [])
+        check(set && ItemDisplay.hasOwnIcon(custom) && !ItemDisplay.hasOwnIcon(plain),
+              "a folder's own Finder icon is seen, a plain folder has none")
+        if let f = try? Folder.open(path: dir.path, column: .name, ascending: true, foldersFirst: true, showHidden: false),
+           let ci = f.rowOf(name: "custom").flatMap({ f.item(row: $0) }), let pi = f.rowOf(name: "plain").flatMap({ f.item(row: $0) }) {
+            let display = ItemDisplay()
+            let a = display.icon(ci, path: custom), b = display.icon(pi, path: plain), c = display.icon(pi, path: plain)
+            check(a !== b && b === c, "a folder with its own icon shows it in the list (issue 2343)")
+        } else {
+            check(false, "a folder with its own icon shows it in the list (issue 2343)")
+        }
+        done()
     }
 }
