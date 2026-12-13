@@ -156,6 +156,57 @@ impl Island {
     }
 }
 
+// ---------------------------------------------------------------- sizes
+
+use super::layout::Rect;
+
+/// The compact island's height, logical px (times the Dock's unit).
+pub const COMPACT_H: f32 = 36.0;
+/// The minimal circle's diameter.
+pub const MINIMAL_D: f32 = 36.0;
+/// The room between the middle island and HyperIsland, and between the compact island and its circle.
+pub const GAP: f32 = 8.0;
+/// The expanded form's width.
+pub const EXPANDED_W: f32 = 360.0;
+/// How far above the monitor's bottom edge the full-screen form stands (no Dock under it then).
+pub const FULL_SCREEN_LIFT: f32 = 24.0;
+
+/// The compact width of an activity of `kind`: a level bar needs room, a language code little.
+pub fn compact_width(kind: Kind) -> f32 {
+    match kind {
+        Kind::Volume | Kind::Brightness => 220.0,
+        Kind::Language => 120.0,
+        Kind::Headset | Kind::Power | Kind::SafeToRemove => 260.0,
+    }
+}
+
+/// The expanded form's height for `kind`.
+pub fn expanded_height(kind: Kind) -> f32 {
+    match kind {
+        Kind::Volume | Kind::Brightness => 96.0,
+        Kind::Headset | Kind::Power | Kind::Language | Kind::SafeToRemove => 120.0,
+    }
+}
+
+/// Where HyperIsland stands in `form`, device px. In the Dock `anchor` is the middle island's glass rectangle and the island stands
+/// centred above it with [`GAP`] between them, so the icons are never under it; in full screen `anchor` is the monitor and the island
+/// stands centred [`FULL_SCREEN_LIFT`] above its bottom edge. `Hidden` is the compact rectangle squeezed to no height on the same
+/// bottom edge: the spring grows the island out of the middle island's top from there.
+pub fn rect_for(form: Form, kind: Option<Kind>, anchor: Rect, unit: f32, full_screen: bool) -> Rect {
+    let px = |v: f32| (v * unit).round() as i32;
+    let kind = kind.unwrap_or(Kind::Volume);
+    let bottom = if full_screen { anchor.bottom - px(FULL_SCREEN_LIFT) } else { anchor.top - px(GAP) };
+    let (w, h) = match form {
+        Form::Hidden => (px(compact_width(kind)), 0),
+        Form::Compact => (px(compact_width(kind)), px(COMPACT_H)),
+        Form::CompactAndMinimal => (px(compact_width(kind)) + px(GAP) + px(MINIMAL_D), px(COMPACT_H)),
+        Form::Expanded => (px(EXPANDED_W), px(expanded_height(kind))),
+    };
+    let centre = (anchor.left + anchor.right) / 2;
+    let left = centre - w / 2;
+    Rect::new(left, bottom - h, left + w, bottom)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,5 +261,39 @@ mod tests {
     #[test]
     fn nothing_left_means_no_deadline() {
         assert_eq!(Island::new().next_deadline(), None);
+    }
+
+    #[test]
+    fn the_compact_island_stands_centred_above_the_middle_island_and_never_overlaps_it() {
+        let mid = Rect::new(800, 1350, 1760, 1430);
+        let r = rect_for(Form::Compact, Some(Kind::Volume), mid, 1.0, false);
+        assert_eq!(r.bottom, mid.top - 8);
+        assert_eq!((r.left + r.right) / 2, (mid.left + mid.right) / 2);
+        assert_eq!(r.width(), 220);
+        assert_eq!(r.height(), 36);
+    }
+
+    #[test]
+    fn in_full_screen_it_stands_at_the_bottom_centre_of_the_monitor() {
+        let mon = Rect::new(0, 0, 2560, 1440);
+        let r = rect_for(Form::Compact, Some(Kind::Brightness), mon, 1.25, true);
+        assert_eq!(r.bottom, 1440 - 30);
+        assert_eq!((r.left + r.right) / 2, 1280);
+    }
+
+    #[test]
+    fn hidden_is_a_zero_height_strip_where_the_compact_island_stands() {
+        let mid = Rect::new(800, 1350, 1760, 1430);
+        let h = rect_for(Form::Hidden, Some(Kind::Volume), mid, 1.0, false);
+        assert_eq!(h.height(), 0);
+        assert_eq!(h.bottom, mid.top - 8);
+    }
+
+    #[test]
+    fn the_minimal_circle_widens_the_island_to_the_right() {
+        let mid = Rect::new(800, 1350, 1760, 1430);
+        let a = rect_for(Form::Compact, Some(Kind::Volume), mid, 1.0, false);
+        let b = rect_for(Form::CompactAndMinimal, Some(Kind::Volume), mid, 1.0, false);
+        assert_eq!(b.width(), a.width() + 8 + 36);
     }
 }
