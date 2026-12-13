@@ -1355,14 +1355,16 @@ pub fn kind_for(p: &Path) -> crate::drives::DiskKind {
 }
 
 /// How many files at once on a kind of disk, with `cores` processor threads. A spinning disk takes one (two make its head jump
-/// between them); removable media, network shares and unknown disks two; a SATA SSD up to 8; an NVMe SSD up to 16. A DRAM-less NVMe
-/// drive takes as many as one with DRAM: measured with 10,000 small files on one (WD Blue SN5000), 16 at once was fastest (4.1 s,
-/// 8 at once 5.7 s, 4 at once 9.5 s).
+/// between them); so does removable media: one stick has one write queue, so two files written at once interleave their clusters
+/// and the copy slows to a fraction of the stick's single-stream speed (issue 2265: six 600 MB files to a 32 GB FAT32 stick at
+/// about 6 MB/s, against about 19 MB/s copied one at a time). Network shares and unknown disks take two; a SATA SSD up to 8; an
+/// NVMe SSD up to 16. A DRAM-less NVMe drive takes as many as one with DRAM: measured with 10,000 small files on one (WD Blue
+/// SN5000), 16 at once was fastest (4.1 s, 8 at once 5.7 s, 4 at once 9.5 s).
 pub fn threads_for_kind(kind: crate::drives::DiskKind, cores: usize) -> usize {
     use crate::drives::DiskKind::*;
     match kind {
-        Hdd => 1,
-        UsbStick | Network | Unknown => 2,
+        Hdd | UsbStick => 1,
+        Network | Unknown => 2,
         SataSsd => cores.clamp(4, 8),
         NvmeSsd | DramlessSsd => cores.clamp(4, 16),
     }
@@ -1370,8 +1372,8 @@ pub fn threads_for_kind(kind: crate::drives::DiskKind, cores: usize) -> usize {
 
 /// Parallel copies pay off on SSDs. A spinning disk on either side copies ONE file at a time: two at once already make its head
 /// jump between them, and the copy turns from sequential into random reads (issue 679: an HDD and an HDD-backed NAS were much slower
-/// than Explorer). So does a USB disk that does not say what it is (most likely a spinning one in an enclosure). Network shares
-/// (whose disks we can't ask about) and USB sticks take two.
+/// than Explorer). So does a USB disk that does not say what it is (most likely a spinning one in an enclosure), and a USB stick:
+/// two files at once interleave their writes on the one stick (issue 2265). Network shares, whose disks we can't ask about, take two.
 fn threads_for(sources: &[PathBuf], dest: &Path) -> usize {
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
     let paths = sources.iter().map(PathBuf::as_path).chain(std::iter::once(dest));
@@ -1470,7 +1472,7 @@ mod tests {
     fn each_kind_of_disk_gets_its_number_of_files_at_once() {
         use crate::drives::DiskKind::*;
         assert_eq!(super::threads_for_kind(Hdd, 32), 1);
-        assert_eq!(super::threads_for_kind(UsbStick, 32), 2);
+        assert_eq!(super::threads_for_kind(UsbStick, 32), 1);
         assert_eq!(super::threads_for_kind(Network, 32), 2);
         assert_eq!(super::threads_for_kind(SataSsd, 32), 8);
         assert_eq!(super::threads_for_kind(NvmeSsd, 32), 16);
