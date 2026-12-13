@@ -488,7 +488,6 @@ fn urgent_image(path: &Path, size: u32, kind: Kind) -> Option<Bgra> {
 }
 
 /// The picture of a worker's request: from our own thumbnail files when they have it (`thumb_disk`), else made as always and,
-/// The picture of a worker's request: from our own thumbnail files when they have it (`thumb_disk`), else made as always and,
 /// when that cost something, written there for next time. Only thumbnails (not plain icons) and only what the disk cache
 /// accepts (a file or a folder, not too big); anything wrong with the cache ends in making the picture the old way. A folder's
 /// own picture is kept too (issue 1342).
