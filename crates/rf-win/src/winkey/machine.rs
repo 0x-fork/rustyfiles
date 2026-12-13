@@ -162,6 +162,13 @@ impl WinMachine {
     /// Beside Explorer, its panel keys count as other keys during the hold (issue 1097).
     pub fn feed_ex(&mut self, vk: u32, down: bool, injected: bool, modifier_held: bool, shift_only: bool, input_panels: bool) -> WinOutcome {
         if injected {
+            // A key another program sends while a Windows key is held still makes the hold a chord: a hotkey daemon such as whkd
+            // swallows the chord's own key and sends a dummy key (0xE8) in its place, the way it tells Windows' Start not to open,
+            // so without this the hold looked like a clean tap and our Start opened too (issue 2308). Otherwise ignored: our own
+            // mask key comes after the release, and the Dock's Start button sends the Windows key itself.
+            if down && !is_win(vk) && self.any_down() {
+                self.clean = false;
+            }
             return WinOutcome::Nothing;
         }
         if !is_win(vk) {
@@ -333,11 +340,13 @@ mod tests {
         assert_eq!(m.feed(VK_LWIN, true, true, false), WinOutcome::Nothing);
         assert_eq!(m.feed(VK_LWIN, false, true, false), WinOutcome::Nothing);
         assert!(!m.any_down());
-        // and the mask key in the middle of a real tap does not spoil it
+        // our mask key comes back after the release it was sent for: it changes nothing, and the next tap is one
         let mut t = WinMachine::new();
         t.feed(VK_LWIN, true, false, false);
+        assert_eq!(t.feed(VK_LWIN, false, false, false), WinOutcome::Tap);
         assert_eq!(t.feed(E8, true, true, false), WinOutcome::Nothing);
         assert_eq!(t.feed(E8, false, true, false), WinOutcome::Nothing);
+        t.feed(VK_LWIN, true, false, false);
         assert_eq!(t.feed(VK_LWIN, false, false, false), WinOutcome::Tap);
     }
 
@@ -369,6 +378,19 @@ mod tests {
         assert!(!u.any_down());
         u.observe_unseen(VK_RWIN, true, true);
         assert!(!u.any_down());
+    }
+
+    #[test]
+    fn a_key_another_program_sends_during_the_hold_makes_it_a_chord() {
+        // whkd on Win+Return: Return is swallowed, 0xE8 is sent in its place, then the Windows key comes up (issue 2308)
+        let mut m = WinMachine::new();
+        assert_eq!(m.feed(VK_LWIN, true, false, false), WinOutcome::Nothing);
+        assert_eq!(m.feed(0xE8, true, true, false), WinOutcome::Nothing);
+        assert_eq!(m.feed(0xE8, false, true, false), WinOutcome::Nothing);
+        assert_eq!(m.feed(VK_LWIN, false, false, false), WinOutcome::Nothing);
+        // a key sent with no Windows key held changes nothing: the next tap is one
+        assert_eq!(m.feed(0xE8, true, true, false), WinOutcome::Nothing);
+        assert_eq!(run(&mut m, &[(VK_LWIN, true), (VK_LWIN, false)])[1], WinOutcome::Tap);
     }
 
     #[test]

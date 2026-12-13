@@ -1013,9 +1013,10 @@ mod tests {
         assert!(!r.feed.push_raw(KEY_E, SCAN_E, LLKHF_INJECTED, true));
         r.feed.push_raw(KEY_E, SCAN_E, LLKHF_INJECTED, false);
         r.win_up(VK_LWIN);
-        // (a key a program sent is not the user's key: it does not spoil the tap, so that hold ends as a tap, as the machine says)
-        assert_eq!(r.posted(), vec![Posted::StartTap]);
-        assert_eq!(r.mask.sent(), 1, "only that tap's mask");
+        // (a key a program sent while the Windows key is held makes the hold a chord, as it does for Windows' own Start: a hotkey
+        // daemon sends one in place of the key it took, issue 2308; it is still not answered as a chord of ours)
+        assert!(r.posted().is_empty());
+        assert_eq!(r.mask.sent(), 0);
     }
 
     #[test]
