@@ -485,6 +485,8 @@ pub mod drives {
         pub free: u64,
         pub fs: String,
         pub external: bool,
+        /// Listed but not mounted (an unmounted partition, a card reader with no card), as on Windows.
+        pub no_media: bool,
     }
 
     impl Drive {
@@ -514,34 +516,30 @@ pub mod drives {
     pub fn set_hidden(mask: u32) { HIDDEN_MASK.store(mask, Ordering::Relaxed); }
     pub fn hidden() -> u32 { HIDDEN_MASK.load(Ordering::Relaxed) }
     pub fn policy_hidden() -> u32 { 0 }
-    pub fn visible_drives() -> Vec<Drive> { list_drives() }
-    pub fn letter_present(_letter: char) -> bool { false }
-
-    /// Minimal root volume entry for scaffolding; UDisks2 / mount enumeration lands in a follow-up PR.
-    pub fn list_drives() -> Vec<Drive> {
-        vec![Drive {
-            root: PathBuf::from("/"),
-            letter: '/',
-            label: "File System".into(),
-            kind: DriveKind::Fixed,
-            total: 0,
-            free: 0,
-            fs: String::new(),
-            external: false,
-        }]
+    pub fn visible_drives() -> Vec<Drive> {
+        let hidden = hidden();
+        list_drives().into_iter().filter(|d| letter_bit(d.letter).is_none_or(|b| hidden & b == 0)).collect()
     }
+    pub fn letter_present(letter: char) -> bool { list_drives().iter().any(|d| d.letter.eq_ignore_ascii_case(&letter)) }
+
+    /// The mounted and mountable volumes (crate::devices: sysfs, udev and mountinfo).
+    pub fn list_drives() -> Vec<Drive> { crate::devices::drives().into_iter().map(|(d, _)| d).collect() }
 
     pub fn share_label(_share: &str) -> Option<String> { None }
     pub fn mapped_label(_share: &str) -> Option<String> { None }
     pub fn set_mapped_label(_share: &str, _label: &str) -> std::io::Result<()> { Ok(()) }
     pub fn share_of(_letter: char) -> Option<String> { None }
     pub fn mapped_drives() -> Vec<(char, String)> { Vec::new() }
-    pub fn is_network_path(_p: &Path) -> bool { false }
-    pub fn external_bus(_letter: char) -> bool { false }
-    pub fn is_removable(_path: &Path) -> bool { false }
-    pub fn slow_to_read(_path: &Path) -> bool { false }
-    pub fn drive_mask() -> u32 { 0 }
-    pub fn seek_penalty(_path: &Path) -> Option<bool> { None }
+    fn volume_of(p: &Path) -> Option<crate::devices::Volume> {
+        // the volume whose mount point is the longest prefix of the path
+        crate::devices::scan().into_iter().filter(|v| v.mount.as_ref().is_some_and(|m| p.starts_with(m))).max_by_key(|v| v.mount.as_ref().map_or(0, |m| m.as_os_str().len()))
+    }
+    pub fn is_network_path(p: &Path) -> bool { volume_of(p).is_some_and(|v| v.network) }
+    pub fn external_bus(letter: char) -> bool { list_drives().iter().any(|d| d.letter.eq_ignore_ascii_case(&letter) && d.external) }
+    pub fn is_removable(path: &Path) -> bool { volume_of(path).is_some_and(|v| v.removable) }
+    pub fn slow_to_read(path: &Path) -> bool { volume_of(path).is_some_and(|v| v.network || v.rotational) }
+    pub fn drive_mask() -> u32 { crate::devices::mask() }
+    pub fn seek_penalty(path: &Path) -> Option<bool> { volume_of(path).filter(|v| !v.network).map(|v| v.rotational) }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Bus { Nvme, Sata, Usb, Sd, Raid, Spaces, Scsi, Virtual, Other(u32) }
@@ -568,9 +566,24 @@ pub mod drives {
         ];
     }
 
-    pub fn disk_info(_path: &Path) -> DiskInfo { DiskInfo::default() }
-    pub fn disk_kind(_path: &Path) -> DiskKind { DiskKind::Unknown }
-    pub fn kind_from(_i: &DiskInfo) -> DiskKind { DiskKind::Unknown }
+    pub fn disk_info(path: &Path) -> DiskInfo {
+        let Some(v) = volume_of(path) else { return DiskInfo::default() };
+        let bus = if v.network { None } else if v.usb { Some(Bus::Usb) } else if v.disk.starts_with("nvme") { Some(Bus::Nvme) } else if v.disk.starts_with("mmcblk") { Some(Bus::Sd) } else if v.disk.starts_with("sd") { Some(Bus::Sata) } else { Some(Bus::Other(0)) };
+        DiskInfo { bus, model: (!v.model.is_empty()).then(|| v.model.clone()), seek_penalty: (!v.network).then_some(v.rotational), removable: v.removable, host_memory_buffer_kib: None }
+    }
+    pub fn disk_kind(path: &Path) -> DiskKind {
+        if volume_of(path).is_some_and(|v| v.network) { return DiskKind::Network; }
+        kind_from(&disk_info(path))
+    }
+    pub fn kind_from(i: &DiskInfo) -> DiskKind {
+        match (i.bus, i.seek_penalty) {
+            (Some(Bus::Usb | Bus::Sd), Some(false)) if i.removable => DiskKind::UsbStick,
+            (_, Some(true)) => DiskKind::Hdd,
+            (Some(Bus::Nvme), _) => DiskKind::NvmeSsd,
+            (Some(_), Some(false)) => DiskKind::SataSsd,
+            _ => DiskKind::Unknown,
+        }
+    }
 }
 
 pub mod editors {
@@ -1487,6 +1500,18 @@ pub mod listing {
         cancel: &dyn Fn() -> bool,
         on_batch: &mut dyn FnMut(Vec<Entry>),
     ) -> Result<usize, ListError> {
+        // a drive in the list that is not mounted yet: opening it mounts it (udisks2)
+        if !dir.exists() {
+            match crate::devices::mount_for(dir) {
+                Ok(Some(at)) if at != dir => return list_dir(&at, batch_size, cancel, on_batch),
+                Ok(Some(_)) => {}
+                Ok(None) => return Err(ListError::NotFound),
+                Err(e) => {
+                    log::warn!("mount {}: {e:#}", dir.display());
+                    return Err(ListError::NotReady);
+                }
+            }
+        }
         let rd = std::fs::read_dir(dir).map_err(map_err)?;
         let cap = batch_size.max(1).min(4096);
         let mut batch = Vec::with_capacity(cap);
@@ -2356,14 +2381,20 @@ pub mod volume {
 
     pub fn drive_type_name(_t: u32) -> &'static str { "Fixed" }
     pub fn volume_info(root: &Path) -> anyhow::Result<VolumeInfo> {
-        Ok(VolumeInfo { root: root.to_path_buf(), drive_type: "Fixed".into(), ..Default::default() })
+        let v = crate::devices::scan().into_iter().filter(|v| v.mount.as_ref().is_some_and(|m| root.starts_with(m))).max_by_key(|v| v.mount.as_ref().map_or(0, |m| m.as_os_str().len()));
+        let (free, total) = crate::devices::free_and_total(root).unwrap_or((0, 0));
+        let serial = v.as_ref().map_or(0, |v| u32::from_str_radix(&v.uuid.replace('-', "").chars().take(8).collect::<String>(), 16).unwrap_or(0));
+        let drive_type = match &v { Some(v) if v.network => "Network", Some(v) if v.removable => "Removable", _ => "Fixed" };
+        Ok(VolumeInfo { root: root.to_path_buf(), label: v.as_ref().map(|v| v.label.clone()).unwrap_or_default(), filesystem: v.map(|v| v.fs).unwrap_or_default(), serial, total, free, drive_type: drive_type.into() })
     }
     pub fn set_label(_root: &Path, _label: &str) -> std::io::Result<()> { Ok(()) }
     pub fn bitlocker_state(_letter: char) -> Option<u32> { None }
     pub fn bitlocker_locked(_letter: char) -> bool { false }
     pub fn bitlocker_unlock_prompt(_letter: char) -> std::io::Result<()> { Ok(()) }
-    pub fn removable_drives() -> Vec<(char, String)> { Vec::new() }
-    pub fn eject(_drive_letter: char) -> anyhow::Result<()> { anyhow::bail!("eject not implemented on Linux yet") }
+    pub fn removable_drives() -> Vec<(char, String)> {
+        crate::drives::list_drives().into_iter().filter(|d| d.kind == crate::drives::DriveKind::Removable).map(|d| (d.letter, d.display_name())).collect()
+    }
+    pub fn eject(drive_letter: char) -> anyhow::Result<()> { crate::devices::eject(drive_letter) }
 }
 
 pub mod watch {
