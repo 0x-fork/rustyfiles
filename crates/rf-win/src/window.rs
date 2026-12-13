@@ -163,6 +163,16 @@ pub fn set_dark_mode(hwnd: isize, dark: bool) {
     }
 }
 
+/// Draws an inactive window as if it were active, its Mica or Acrylic included: Windows draws an inactive window's material
+/// flat grey.
+pub fn look_active(hwnd: isize) {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_NCACTIVATE};
+    unsafe {
+        SendMessageW(HWND(hwnd as *mut _), WM_NCACTIVATE, Some(WPARAM(1)), Some(LPARAM(0)));
+    }
+}
+
 /// A cloaked window counts as visible to its app (it is drawn and laid out) but DWM does not put it on screen.
 pub fn set_cloaked(hwnd: isize, cloaked: bool) {
     use windows::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
