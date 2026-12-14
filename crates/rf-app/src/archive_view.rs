@@ -32,6 +32,14 @@ fn ends_with_archive_suffix(n: &str) -> bool {
     ARCHIVE_SUFFIXES.iter().any(|s| n.ends_with(s)) || rf_archive::is_numbered_tar_name(n)
 }
 
+/// An archive that is also a program, which a double click starts with its own program as in Explorer (a .jar with Java, a
+/// .vsix with Visual Studio's installer) instead of opening it like a folder: Burp Suite's .jar "did not open" (Discord,
+/// 2026-12-14). Open as archive still lists it.
+pub fn runs_as_program(p: &Path) -> bool {
+    let n = lower_name(p);
+    n.ends_with(".jar") || n.ends_with(".vsix")
+}
+
 /// [`is_browsable`] from the name alone, for the UI thread: it never opens the file. A bare `name.001` (a split set whose format only
 /// the first bytes tell) counts as not browsable here; `name.7z.001` is told by its name.
 pub fn is_browsable_by_name(p: &Path) -> bool {
@@ -745,6 +753,16 @@ fn names(paths: &[PathBuf]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_jar_or_vsix_starts_its_program_and_other_zips_open_as_folders() {
+        assert!(runs_as_program(Path::new(r"C:\Burp\burpsuite_desktop_v2026.11.2.JAR")));
+        assert!(runs_as_program(Path::new("ext.vsix")));
+        for p in ["a.zip", "app.apk", "pkg.nupkg", "a.jar.zip"] {
+            assert!(!runs_as_program(Path::new(p)), "{p}");
+            assert!(is_browsable(Path::new(p)), "{p}");
+        }
+    }
 
     #[test]
     fn a_split_archives_parts_are_known_by_name() {

@@ -7941,7 +7941,8 @@ impl FolderView {
         let browse = !e.is_dir()
             && !self.picking
             && cx.global::<crate::settings::Settings>().browse_archives
-            && crate::archive_view::is_browsable(first.as_deref().unwrap_or(&path));
+            && crate::archive_view::is_browsable(first.as_deref().unwrap_or(&path))
+            && !crate::archive_view::runs_as_program(&path);
         let path = if browse { first.unwrap_or(path) } else { path };
         // an archive goes where the setting says (its own tab or window, or here as a folder)
         let archive_to = if e.is_dir() { crate::settings::ArchiveOpen::Here } else { cx.global::<crate::settings::Settings>().archives_open_in };
