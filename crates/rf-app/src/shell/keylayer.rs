@@ -107,6 +107,8 @@ pub trait Actions {
     fn open_quick_search(&mut self);
     /// Win+I: Windows Settings, which only Explorer opens for that key (issue 2279).
     fn open_windows_settings(&mut self);
+    /// Win+X: the Start button's menu of system tools, which only Explorer opens for that key. False when there is no Dock to open it.
+    fn open_system_menu(&mut self) -> bool;
     /// Win+Shift+S: our screen snip.
     fn start_snip(&mut self);
     /// Win+. or Win+V: ask Windows to show the appropriate input panel view.
@@ -206,6 +208,15 @@ pub fn handle(p: Posted, log_only: bool, shared: &Shared, a: &mut dyn Actions) {
             } else {
                 a.dock_app(n);
                 a.log(&format!("win+{}: the dock's app", n + 1));
+            }
+        }
+        Posted::WinCombo(Combo::SystemMenu) => {
+            if log_only {
+                a.log("win+x: would open the system tools menu (log only)");
+            } else if a.open_system_menu() {
+                a.log("win+x: the system tools menu");
+            } else {
+                a.log("win+x: no Dock to open the system tools menu on");
             }
         }
         Posted::WinCombo(Combo::Snip) => {
@@ -325,6 +336,10 @@ impl Actions for GpuiActions<'_> {
 
     fn open_quick_search(&mut self) {
         crate::dock::actions::run_rustyfiles(vec![crate::quick_search::LAUNCH_ARG.to_string()]);
+    }
+
+    fn open_system_menu(&mut self) -> bool {
+        crate::dock::open_system_menu(self.cx)
     }
 
     fn open_windows_settings(&mut self) {
@@ -681,6 +696,10 @@ mod tests {
         fn open_quick_search(&mut self) {
             self.quick_searches += 1;
         }
+        fn open_system_menu(&mut self) -> bool {
+            true
+        }
+
         fn open_windows_settings(&mut self) {
             self.settings += 1;
         }

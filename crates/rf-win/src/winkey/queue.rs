@@ -38,6 +38,8 @@ const CODE_COMBO_RUN: u32 = 17;
 const CODE_COMBO_LAYOUT: u32 = 18;
 /// Win+I: Windows Settings (issue 2279).
 const CODE_COMBO_SETTINGS: u32 = 19;
+/// Win+X: the system tools menu.
+const CODE_COMBO_SYSTEM_MENU: u32 = 20;
 const CODE_CHORD: u32 = 0x20;
 
 fn effect_code(e: Effect) -> u32 {
@@ -84,6 +86,7 @@ impl Posted {
             Posted::WinCombo(Combo::App(n)) => CODE_COMBO_APP + u32::from(n.min(8)),
             Posted::WinCombo(Combo::NextLayout) => CODE_COMBO_LAYOUT,
             Posted::WinCombo(Combo::Settings) => CODE_COMBO_SETTINGS,
+            Posted::WinCombo(Combo::SystemMenu) => CODE_COMBO_SYSTEM_MENU,
             Posted::Chord { effect, seq } => (u32::from(seq) << 16) | (CODE_CHORD + effect_code(effect)),
         }
     }
@@ -97,6 +100,7 @@ impl Posted {
             CODE_COMBO_RUN => Some(Posted::WinCombo(Combo::Run)),
             CODE_COMBO_LAYOUT => Some(Posted::WinCombo(Combo::NextLayout)),
             CODE_COMBO_SETTINGS => Some(Posted::WinCombo(Combo::Settings)),
+            CODE_COMBO_SYSTEM_MENU => Some(Posted::WinCombo(Combo::SystemMenu)),
             CODE_COMBO_SNIP => Some(Posted::WinCombo(Combo::Snip)),
             CODE_COMBO_EMOJI => Some(Posted::WinCombo(Combo::InputPanel(View::Emoji))),
             CODE_COMBO_CLIPBOARD => Some(Posted::WinCombo(Combo::InputPanel(View::Clipboard))),

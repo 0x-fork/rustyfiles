@@ -625,6 +625,13 @@ pub fn island_window_on(mon: MonId, kind: Kind, cx: &App) -> Option<(AnyWindowHa
 }
 
 /// An island's glass on the active monitor (its tone is the panel's).
+/// The dock in use: its monitor and its left island's glass (what the Start button's menu opens from).
+pub fn active_left_glass(cx: &App) -> Option<(MonId, Rc<RefCell<IslandGlass>>)> {
+    let h = cx.try_global::<Host>()?;
+    let d = h.active_dock();
+    Some((d.id, d.placed_of(Kind::Left)?.glass.clone()))
+}
+
 pub fn island_glass(kind: Kind, cx: &App) -> Option<Rc<RefCell<IslandGlass>>> {
     let h = cx.try_global::<Host>()?;
     h.active_dock().placed_of(kind).map(|p| p.glass.clone())

@@ -157,6 +157,13 @@ pub fn toggle_start(cx: &mut App) -> bool {
     panel::toggle_start_reported(cx)
 }
 
+/// Win+X: the Start button's menu of system tools on the dock in use, as a right click on the logo opens it. False when no Dock runs.
+pub fn open_system_menu(cx: &mut App) -> bool {
+    let Some((mon, glass)) = host::active_left_glass(cx) else { return false };
+    sys_menu::open(mon, glass, cx);
+    true
+}
+
 /// Win+1 .. Win+9: the home dock's `n`-th app (0-based), as a click on its icon (issue 91).
 pub fn open_app_number(n: usize, cx: &mut App) {
     if let Some(island) = host::middle_island_on(host::MonId::HOME, cx) {

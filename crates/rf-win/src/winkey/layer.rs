@@ -26,7 +26,7 @@
 
 use std::sync::Arc;
 
-use super::machine::{VK_D, VK_E, VK_I, VK_LWIN, VK_OEM_PERIOD, VK_R, VK_RWIN, VK_S, VK_SPACE, VK_V, WinMachine, WinOutcome};
+use super::machine::{VK_D, VK_E, VK_I, VK_LWIN, VK_X, VK_OEM_PERIOD, VK_R, VK_RWIN, VK_S, VK_SPACE, VK_V, WinMachine, WinOutcome};
 use super::mask::MaskSender;
 use super::queue::Posted;
 use super::service::KeyProbe;
@@ -60,7 +60,7 @@ pub struct KeyLayer {
     given_up: bool,
     held: Held,
     /// The keys whose press was swallowed and whose release is still to come, indexed by `combo_slot`.
-    combo_down: [bool; 17],
+    combo_down: [bool; 18],
     /// The mask key was sent for the current Windows-key hold because a chord of ours took a key.
     combo_masked: bool,
     /// The keyboard's own state, asked once at the press of E or D (see `on_event`); `None` in the layer's unit tests that do not need it.
@@ -78,7 +78,7 @@ impl KeyLayer {
             seq: 0,
             given_up: false,
             held: Held { lwin: win_left, rwin: win_right, ..Held::default() },
-            combo_down: [false; 17],
+            combo_down: [false; 18],
             combo_masked: false,
             probe: None,
         }
@@ -271,6 +271,8 @@ fn combo_slot(vk: u32) -> Option<usize> {
         VK_SPACE => Some(15),
         // (Win+I: Windows Settings, issue 2279)
         VK_I => Some(16),
+        // (Win+X: the system tools menu)
+        VK_X => Some(17),
         _ => None,
     }
 }
@@ -1258,6 +1260,29 @@ mod tests {
         beside.win_up(VK_LWIN);
         assert_eq!(beside.posted(), vec![]);
         assert_eq!(beside.mask.sent(), 0);
+    }
+
+    #[test]
+    fn win_x_opens_the_system_tools_menu_only_with_no_explorer_as_the_shell() {
+        // (Explorer is the one that answers Win+X, so with no Explorer the system tools menu never opened from the keyboard)
+        use crate::winkey::machine::{Combo, VK_X};
+        const SCAN_X: u32 = 0x2D;
+        let mut r = combo_rig(false);
+        r.win_down(VK_LWIN);
+        assert!(r.feed.push_raw(VK_X, SCAN_X, 0, true), "X press is swallowed");
+        assert!(r.feed.push_raw(VK_X, SCAN_X, 0, false), "X release follows its press");
+        assert!(!r.win_up(VK_LWIN), "the Windows key itself always passes");
+        assert_eq!(r.posted(), vec![Posted::WinCombo(Combo::SystemMenu)]);
+        assert_eq!(r.mask.sent(), 1);
+
+        // Beside Explorer: Win+X stays Explorer's
+        let mut beside = rig_with(true, false, false);
+        beside.shared.set_win_e(true);
+        beside.win_down(VK_LWIN);
+        assert!(!beside.feed.push_raw(VK_X, SCAN_X, 0, true));
+        assert!(!beside.feed.push_raw(VK_X, SCAN_X, 0, false));
+        beside.win_up(VK_LWIN);
+        assert_eq!(beside.posted(), vec![]);
     }
 
     #[test]

@@ -45,12 +45,16 @@ pub enum Combo {
     /// Win+I: Windows Settings. Explorer is the one that answers it, so with no Explorer it did nothing (issue 2279); taken only while
     /// no Explorer is the shell.
     Settings,
+    /// Win+X: the Start button's menu of system tools. Explorer is the one that answers it, so with no Explorer it did nothing; taken
+    /// only while no Explorer is the shell, like Win+I.
+    SystemMenu,
 }
 
 pub const VK_E: u32 = 0x45;
 pub const VK_D: u32 = 0x44;
 pub const VK_R: u32 = 0x52;
 pub const VK_I: u32 = 0x49;
+pub const VK_X: u32 = 0x58;
 pub const VK_S: u32 = 0x53;
 pub const VK_V: u32 = 0x56;
 pub const VK_OEM_PERIOD: u32 = 0xBE;
@@ -72,6 +76,7 @@ const fn combo_of(vk: u32, input_panels: bool) -> Option<Combo> {
         VK_D => Some(Combo::Desktop),
         VK_R => Some(Combo::Run),
         VK_I => Some(Combo::Settings),
+        VK_X => Some(Combo::SystemMenu),
         VK_OEM_PERIOD if input_panels => Some(Combo::InputPanel(View::Emoji)),
         VK_V if input_panels => Some(Combo::InputPanel(View::Clipboard)),
         VK_SPACE if input_panels => Some(Combo::NextLayout),
