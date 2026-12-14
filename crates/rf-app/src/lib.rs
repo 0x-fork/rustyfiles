@@ -823,6 +823,10 @@ pub fn main() {
         let rest: Vec<String> = std::env::args().skip(2).collect();
         std::process::exit(convert_cli::run(&rest));
     }
+    if std::env::args().nth(1).as_deref() == Some(convert_cli::HEIF_WORKER_ARG) {
+        let rest: Vec<_> = std::env::args_os().skip(2).collect();
+        std::process::exit(convert_cli::run_heif_worker(&rest));
+    }
     // `--table-helper <file> <format>`: one table file converted in a process of its own, nothing else (see convert_table)
     if convert_table::is_arg(std::env::args().nth(1).as_deref()) {
         let rest: Vec<String> = std::env::args().skip(2).collect();
