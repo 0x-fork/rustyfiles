@@ -290,9 +290,11 @@ fn expanded(a: &Activity, cover: Option<std::sync::Arc<RenderImage>>, ink: Ink, 
             .flex()
             .items_center()
             .justify_center()
-            .when(big, |b| b.bg(ink.accent))
-            .hover(move |s| s.bg(if big { ink.accent.opacity(0.85) } else { ink.track }))
-            .child(Icon::new(icon).size(px(if big { 17. } else { 15. })).text_color(if big { gpui_kit::white() } else { ink.text }))
+            // (play / pause: a white disc with a black symbol, as the switches' white knob, readable on any accent and any cover;
+            // the accent fill with a white symbol was faint on light accents)
+            .when(big, |b| b.bg(gpui_kit::white()))
+            .hover(move |s| s.bg(if big { gpui_kit::white().opacity(0.85) } else { ink.track }))
+            .child(Icon::new(icon).size(px(if big { 17. } else { 15. })).text_color(if big { gpui_kit::black() } else { ink.text }))
             .on_mouse_down(MouseButton::Left, cx.listener(move |_, _, _, cx| {
                 cx.stop_propagation();
                 super::transport(t, cx);
