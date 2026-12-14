@@ -117,6 +117,8 @@ pub trait Actions {
     fn next_layout(&mut self);
     /// Win+1 .. Win+9: the dock's n-th app (0-based), as a click on its icon.
     fn dock_app(&mut self, n: u8);
+    /// Win+S or Win+Q: the dock's search, as a click on it. False when it could not be opened.
+    fn open_search(&mut self) -> bool;
     /// An effect of the chord, for the open switcher.
     fn apply(&mut self, effect: Effect);
     /// Closes the switcher if one is open and says whether there was one.
@@ -217,6 +219,15 @@ pub fn handle(p: Posted, log_only: bool, shared: &Shared, a: &mut dyn Actions) {
                 a.log("win+x: the system tools menu");
             } else {
                 a.log("win+x: no Dock to open the system tools menu on");
+            }
+        }
+        Posted::WinCombo(Combo::Search) => {
+            if log_only {
+                a.log("win+s: would open the dock's search (log only)");
+            } else if a.open_search() {
+                a.log("win+s: the dock's search");
+            } else {
+                a.log("win+s: the dock's search could not be opened");
             }
         }
         Posted::WinCombo(Combo::Snip) => {
@@ -371,6 +382,10 @@ impl Actions for GpuiActions<'_> {
         crate::dock::open_app_number(usize::from(n), self.cx);
     }
 
+    fn open_search(&mut self) -> bool {
+        crate::dock::open_search(self.cx)
+    }
+
     fn apply(&mut self, effect: Effect) {
         switcher::apply_effect(effect, self.cx);
     }
@@ -510,11 +525,14 @@ fn apply(cx: &mut App, role: Role) {
         start(cx);
     }
     let combos = role == Role::Dock && combos_wanted(win, super::live::current());
+    let win_search = cx.try_global::<Settings>().is_some_and(|s| s.dock_win_search);
     let host = cx.global_mut::<KeysHost>();
     host.service.set_combos(combos);
     host.service.set_win_e(win_e);
     // (the dock stands in for Windows' taskbar, whose Win+1 .. Win+9 then do nothing: issue 91, beside Explorer too)
     host.service.set_digits(role == Role::Dock && win && dock_enabled);
+    // (Win+S and Win+Q only when asked for: Windows' search is what they always opened)
+    host.service.set_search(role == Role::Dock && win && dock_enabled && win_search);
     match host.service.set_wanted(win, alt) {
         Ok(()) => {
             // the one line that says the layer is ready and what it does now (again when that changes, e.g. Explorer came back)
@@ -668,6 +686,7 @@ mod tests {
         input_panels: Vec<View>,
         layouts: u32,
         apps: Vec<u8>,
+        searches: u32,
     }
 
     impl Actions for Fake {
@@ -714,6 +733,10 @@ mod tests {
         }
         fn next_layout(&mut self) {
             self.layouts += 1;
+        }
+        fn open_search(&mut self) -> bool {
+            self.searches += 1;
+            true
         }
         fn apply(&mut self, effect: Effect) {
             self.applied.push(effect);
@@ -992,6 +1015,17 @@ mod tests {
         handle(Posted::WinCombo(rf_win::winkey::Combo::Settings), false, &shared(), &mut f);
         assert_eq!(f.settings, 1);
         assert_eq!(f.lines.last().unwrap(), "win+i: opened Windows Settings");
+    }
+
+    #[test]
+    fn win_s_opens_the_docks_search_and_says_so() {
+        let mut f = Fake::default();
+        handle(Posted::WinCombo(rf_win::winkey::Combo::Search), false, &shared(), &mut f);
+        assert_eq!((f.searches, f.snips), (1, 0));
+        assert_eq!(f.lines, vec!["win+s: the dock's search"]);
+        let mut f = Fake::default();
+        handle(Posted::WinCombo(rf_win::winkey::Combo::Search), true, &shared(), &mut f);
+        assert_eq!(f.searches, 0, "log only: nothing opens");
     }
 
     #[test]
