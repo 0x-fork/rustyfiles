@@ -39,10 +39,27 @@ const SPARSE_FILE: u32 = 0x200;
 const WOF_TAG: u32 = 0x8000_0017;
 use crate::wide::{from_wide, wide};
 
+fn is_wof_file(a: u32, reparse_tag: u32) -> bool {
+    a & attrs::DIRECTORY == 0 && reparse_tag == WOF_TAG
+}
+
 /// Whether an entry belongs in the folder totals. Links and cloud placeholders stay out. A WOF
 /// file is an ordinary file held in compressed form so it counts (#2409).
 fn counts_in_folder(a: u32, reparse_tag: u32) -> bool {
-    a & attrs::REPARSE_POINT == 0 || (a & attrs::DIRECTORY == 0 && reparse_tag == WOF_TAG)
+    a & attrs::REPARSE_POINT == 0 || is_wof_file(a, reparse_tag)
+}
+
+/// What a WOF file holds on the disk. Its own stream is sparse. The compressed bytes live in the
+/// WofCompressedData stream so that stream is the measure (#2409).
+fn wof_held_bytes(path: &Path) -> Option<u64> {
+    let listed = crate::fileinfo::streams(path).into_iter().find(|(name, _)| name == "WofCompressedData").map(|(_, bytes)| bytes).filter(|bytes| *bytes > 0);
+    if listed.is_some() {
+        return listed;
+    }
+    let mut stream = path.as_os_str().to_owned();
+    stream.push(":WofCompressedData:$DATA");
+    let direct = std::fs::metadata(PathBuf::from(stream)).ok().map(|m| m.len()).filter(|bytes| *bytes > 0);
+    direct.or_else(|| crate::fileinfo::held_bytes(path))
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -293,7 +310,8 @@ fn process(s: &Sched, job: &Job, dir: PathBuf) {
             return;
         }
         let a = d.dwFileAttributes;
-        if !counts_in_folder(a, d.dwReserved0) {
+        let tag = d.dwReserved0;
+        if !counts_in_folder(a, tag) {
             return;
         }
         if a & attrs::DIRECTORY != 0 {
@@ -308,9 +326,12 @@ fn process(s: &Sched, job: &Job, dir: PathBuf) {
             if let Some(cl) = cluster {
                 // A compressed or sparse file holds less than its size. Counted by its size a
                 // compressed folder showed more on the disk than in its files (#2409). A WOF file
-                // is held the same way by what it occupies.
-                let held = if a & (attrs::COMPRESSED | SPARSE_FILE | attrs::REPARSE_POINT) != 0 {
-                    crate::fileinfo::held_bytes(&dir.join(from_wide(n))).unwrap_or(size)
+                // is measured by its compressed stream.
+                let path = dir.join(from_wide(n));
+                let held = if is_wof_file(a, tag) {
+                    wof_held_bytes(&path).unwrap_or(size)
+                } else if a & (attrs::COMPRESSED | SPARSE_FILE | attrs::REPARSE_POINT) != 0 {
+                    crate::fileinfo::held_bytes(&path).unwrap_or(size)
                 } else {
                     size
                 };
@@ -807,6 +828,7 @@ mod tests {
 
     #[test]
     fn a_compact_exe_file_counts_in_its_folder() {
+        use std::os::windows::fs::MetadataExt;
         let root = std::env::temp_dir().join(format!("rf-fsize-wof-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
@@ -814,10 +836,13 @@ mod tests {
         std::fs::write(&f, vec![0u8; 4 << 20]).unwrap();
         let ok = std::process::Command::new("compact").args(["/c", "/q", "/exe:lzx"]).arg(&f).output().map(|o| o.status.success()).unwrap_or(false);
         let held = crate::fileinfo::held_bytes(&f).unwrap_or(4 << 20);
-        if ok && held > 0 && held < 4 << 20 {
+        let stream = crate::fileinfo::streams(&f).into_iter().find(|(name, _)| name == "WofCompressedData").map(|(_, bytes)| bytes);
+        let compressed = stream.is_some_and(|bytes| bytes > 0 && bytes < 1 << 20) || (held > 0 && held < 1 << 20);
+        if ok && compressed {
             let s = folder_size(&root, &|| false, &mut |_| {}).unwrap();
             assert_eq!((s.bytes, s.files), (4 << 20, 1));
-            assert!(s.allocated.unwrap() > 0 && s.allocated.unwrap() < 1 << 20, "{:?}", s.allocated);
+            let file_attrs = std::fs::symlink_metadata(&f).map(|m| m.file_attributes()).unwrap_or(0);
+            assert!(s.allocated.unwrap() > 0 && s.allocated.unwrap() < 1 << 20, "allocated {:?} held {} stream {:?} attrs {:#x}", s.allocated, held, stream, file_attrs);
         }
         std::fs::remove_dir_all(&root).unwrap();
     }
