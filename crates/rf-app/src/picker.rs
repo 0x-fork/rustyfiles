@@ -520,7 +520,7 @@ fn open_window(pipe: File, req: Request, cx: &mut App) {
             }
             let save = session.req.mode == Mode::Save;
             let ok_at = session.ok_at.clone();
-            ws.set_picker(session, window, cx);
+            ws.set_picker(Rc::clone(&session), window, cx);
             // Windows' "Snap To" (Mouse settings: "Automatically move pointer to the default button in a dialog box"): its own Open
             // and Save dialogs put the pointer on their Open / Save button, and a browser's "Save as" through ours did not (issue 148,
             // "this works for deleting or renaming items, but not ... when the save download window appears"). Once the dialog is
