@@ -675,7 +675,8 @@ fn build_ex(owner: HWND, target: &ShellTarget, extended: bool, defer: bool) -> a
         // return as soon as all greyed-out async items have updated.
         if is_win11 && !items.is_empty() && needs_state_wait(&items) {
             const STEP_MS: u64 = 25;
-            const MAX_WAIT_MS: u64 = 600;
+            // (a row that never leaves grey holds the whole menu back this long)
+            const MAX_WAIT_MS: u64 = 300;
             let mut waited = 0;
             while waited < MAX_WAIT_MS && needs_state_wait(&items) {
                 pump_messages_for(STEP_MS);
