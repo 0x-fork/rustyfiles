@@ -554,13 +554,22 @@ impl RecycleView {
         cx.notify();
     }
 
-    pub(crate) fn empty_bin(&mut self, cx: &mut Context<Self>) {
+    /// Asks with our own dialog (issue 870: Windows' own question and progress window froze, empty, over the glass), then empties.
+    pub(crate) fn empty_bin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.items.is_empty() || self.activity.blocked() {
             return;
         }
-        self.status = None;
-        // confirm = true → Windows asks the user first
-        self.run(cx, || rf_win::recycle::empty(true));
+        let me = cx.entity().downgrade();
+        confirm_empty(window, cx, move |cx| {
+            let _ = me.update(cx, |v, cx| {
+                if v.activity.blocked() {
+                    return;
+                }
+                v.status = None;
+                // (asked already: no Windows dialog, no progress window; `run` is off the interface thread)
+                v.run(cx, || rf_win::recycle::empty(false));
+            });
+        });
     }
 
     /// Delete, Shift+Delete and Ctrl+D reach the page also while the search box has the keyboard (the box does not take the
@@ -1026,7 +1035,7 @@ impl Render for RecycleView {
             .child(
                 // (a greyed button takes no click: an empty bin asked whether to empty it, issue 409)
                 button("rb-empty", L::Trash, t!("Kutuyu boşalt"), !self.items.is_empty() && !self.activity.blocked(), &p)
-                    .when(!self.items.is_empty() && !self.activity.blocked(), |b| b.on_click(cx.listener(|this, _, _, cx| this.empty_bin(cx)))),
+                    .when(!self.items.is_empty() && !self.activity.blocked(), |b| b.on_click(cx.listener(|this, _, window, cx| this.empty_bin(window, cx)))),
             )
             .child(
                 button("rb-settings", L::Settings, t!("Ayarlar"), true, &p).on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
@@ -1438,4 +1447,24 @@ mod tests {
         assert_eq!(arrange(&items, "iş", Col::Name, false), vec![1]);
         assert!(arrange(&items, "yok", Col::Name, false).is_empty());
     }
+}
+
+/// "Empty the Recycle Bin?": our dialog, so the bin's button, the sidebar menu and the Desktop's icon ask the same way and none of them
+/// shows Windows' progress window (issue 870). `on_yes` runs when the user agrees.
+pub(crate) fn confirm_empty(window: &mut Window, cx: &mut App, on_yes: impl Fn(&mut App) + 'static) {
+    let on_yes = std::rc::Rc::new(on_yes);
+    crate::prompt::show(
+        t!("Geri Dönüşüm Kutusu boşaltılsın mı?"),
+        Some(t!("Kutudaki tüm öğeler kalıcı olarak silinecek. Bu geri alınamaz.").to_string()),
+        None,
+        vec![
+            crate::prompt::Button::new(t!("Boşalt"), crate::prompt::Kind::Danger, move |_, _, cx| {
+                on_yes(cx);
+                Ok(())
+            }),
+            crate::prompt::Button::cancel(),
+        ],
+        window,
+        cx,
+    );
 }

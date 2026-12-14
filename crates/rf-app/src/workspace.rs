@@ -4912,21 +4912,22 @@ impl Workspace {
                 })
                 .detach();
             }),
-            Item::action(t!("Geri Dönüşüm Kutusunu boşalt"), MenuIcon::Lucide(L::Trash), |_, cx: &mut App| {
-                cx.spawn(async move |cx| {
-                    cx.background_spawn(async {
-                        rf_win::shell::ensure_com();
-                        // (Windows asks first, as the bin's own button does)
-                        if let Err(e) = rf_win::recycle::empty(true) {
-                            log::warn!("recycle bin: empty: {e:#}");
-                        }
+            Item::action(t!("Geri Dönüşüm Kutusunu boşalt"), MenuIcon::Lucide(L::Trash), |window, cx: &mut App| {
+                // (our own question, as the bin's button asks it; Windows' window froze, issue 870)
+                crate::recycle_view::confirm_empty(window, cx, |cx| {
+                    cx.spawn(async move |cx| {
+                        cx.background_spawn(async {
+                            rf_win::shell::ensure_com();
+                            if let Err(e) = rf_win::recycle::empty(false) {
+                                log::warn!("recycle bin: empty: {e:#}");
+                            }
+                        })
+                        .await;
+                        // an open Recycle Bin shows it empty (discussion 1257)
+                        let _ = cx.update(|cx| reload_bins(cx));
                     })
-                    .await;
-                    // an open Recycle Bin shows it empty (discussion 1257; also when the question was answered no: a reload costs
-                    // little and shows what is there)
-                    let _ = cx.update(|cx| reload_bins(cx));
-                })
-                .detach();
+                    .detach();
+                });
             }),
         ];
         crate::fluent_menu::show_context(Menu { quick: Vec::new(), items }, window.mouse_position(), window, cx);
@@ -6312,8 +6313,8 @@ impl Workspace {
             .child(
                 // (a greyed button takes no click: an empty bin asked whether to empty it, issue 409)
                 cmd("rb-empty", L::Trash, "Kutuyu boşalt", can_empty)
-                    .when(can_empty, |b| b.on_click(cx.listener(|this, _, _, cx| {
-                        this.active_tab().clone().update(cx, |v, cx| v.bin_view(cx)).update(cx, |v, cx| v.empty_bin(cx));
+                    .when(can_empty, |b| b.on_click(cx.listener(|this, _, window, cx| {
+                        this.active_tab().clone().update(cx, |v, cx| v.bin_view(cx)).update(cx, |v, window_cx| v.empty_bin(window, window_cx));
                     }))),
             )
             .child(div().w(px(1.)).h(px(20.)).mx_1().flex_shrink_0().bg(p.divider))
