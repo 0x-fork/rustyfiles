@@ -6406,8 +6406,21 @@ enum PickTarget {
     QuickLook,
 }
 
+/// Shows a notice on the window the user clicked in. The file dialog belongs to the shell thread and its hidden owner so by the
+/// time it closes no window of ours may count as active: asking only the active window lost the import question without a word
+/// (issue 2635). The clicked window is tried first and the others after it.
+fn notice_on(origin: AnyWindowHandle, title: &str, message: String, cx: &mut App) {
+    for w in [Some(origin), cx.active_window(), cx.windows().first().copied()].into_iter().flatten() {
+        if w.update(cx, |_, window, cx| crate::prompt::notice(title.to_string(), message.clone(), window, cx)).is_ok() {
+            return;
+        }
+    }
+    log::warn!("a notice could not be shown: {title}: {message}");
+}
+
 /// Runs a Windows file dialog on the shell thread and applies the result.
-fn pick_into(_window: &mut Window, cx: &mut App, title: &str, target: PickTarget) {
+fn pick_into(window: &mut Window, cx: &mut App, title: &str, target: PickTarget) {
+    let origin = window.window_handle();
     let title = title.to_string();
     let (tx, rx) = futures::channel::oneshot::channel::<Option<std::path::PathBuf>>();
     let images = [(t!("Resimler"), "*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif")];
@@ -6455,10 +6468,8 @@ fn pick_into(_window: &mut Window, cx: &mut App, title: &str, target: PickTarget
             7 => {
                 if crate::quicklook::valid_override(&path) {
                     settings::update(cx, |s| s.quicklook_path = path.display().to_string());
-                } else if let Some(window) = cx.active_window() {
-                    let _ = window.update(cx, |_, window, cx| {
-                        crate::prompt::notice(t!("QuickLook program yolu"), t!("QuickLook.exe dosyasını seçin.").into(), window, cx);
-                    });
+                } else {
+                    notice_on(origin, t!("QuickLook program yolu"), t!("QuickLook.exe dosyasını seçin.").into(), cx);
                 }
             }
             6 => {
@@ -6478,28 +6489,48 @@ fn pick_into(_window: &mut Window, cx: &mut App, title: &str, target: PickTarget
                 });
             }
             _ => {
-                let read = std::fs::read_to_string(&path)
-                    .ok()
-                    .and_then(|t| crate::settings_transfer::import_text(t.trim_start_matches('\u{feff}'), &crate::settings_transfer::profile()).ok());
-                if let Some((text, dialogs)) = read {
-                    // Programs the file would have rustyfiles start, and the Open / Save dialog registration, are asked about first:
-                    // a settings file may come from someone else (a private security report).
-                    let classes = rf_win::dialog_reg::CLASSES;
-                    let current = toml::Table::try_from(cx.global::<Settings>()).unwrap_or_default();
-                    let imported: toml::Table = toml::from_str(&text).unwrap_or_default();
-                    let programs = crate::settings_transfer::changed_programs(&imported, &current);
-                    let dialogs_on = dialogs == Some(true) && !rf_win::dialog_reg::is_enabled(classes);
-                    if programs.is_empty() && !dialogs_on {
-                        crate::settings_transfer::apply_import(text, dialogs, true, cx);
+                // Every exit here says what happened (issue 2635): a file that cannot be read or parsed used to end the import
+                // with no prompt and no message and that looked exactly like a click that did nothing.
+                let read = match std::fs::read_to_string(&path) {
+                    Ok(text) => text,
+                    Err(e) => {
+                        log::warn!("import settings: {} could not be read: {e}", path.display());
+                        notice_on(origin, t!("Ayarları içe aktar"), format!("{}: {e}", t!("Ayar dosyası okunamadı")), cx);
                         return;
                     }
-                    let Some(window) = cx.active_window() else { return };
-                    let mut what: Vec<String> = programs.iter().map(|k| program_key_name(k).to_string()).collect();
-                    if dialogs_on {
-                        what.push(t!("rustyfiles'ın Aç / Kaydet pencereleri").to_string());
+                };
+                let (text, dialogs) = match crate::settings_transfer::import_text(read.trim_start_matches('\u{feff}'), &crate::settings_transfer::profile()) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        log::warn!("import settings: {} is not a settings file: {e}", path.display());
+                        notice_on(origin, t!("Ayarları içe aktar"), format!("{}: {e}", t!("Ayar dosyası geçerli bir ayar dosyası değil")), cx);
+                        return;
                     }
-                    let message = format!("{}\n\n• {}", t!("Bu dosya rustyfiles'ın çalıştıracağı programları da değiştiriyor. Yalnızca dosyaya güveniyorsan al:"), what.join("\n• "));
-                    let asked = window.update(cx, |_, window, cx| {
+                };
+                // Programs the file would have rustyfiles start, and the Open / Save dialog registration, are asked about first:
+                // a settings file may come from someone else (a private security report).
+                let classes = rf_win::dialog_reg::CLASSES;
+                let current = toml::Table::try_from(cx.global::<Settings>()).unwrap_or_default();
+                let imported: toml::Table = toml::from_str(&text).unwrap_or_default();
+                let programs = crate::settings_transfer::changed_programs(&imported, &current);
+                let dialogs_on = dialogs == Some(true) && !rf_win::dialog_reg::is_enabled(classes);
+                if programs.is_empty() && !dialogs_on {
+                    if !crate::settings_transfer::apply_import(text, dialogs, true, cx) {
+                        notice_on(origin, t!("Ayarları içe aktar"), t!("Ayarlar alınamadı. Ayrıntı günlükte.").into(), cx);
+                    }
+                    return;
+                }
+                let mut what: Vec<String> = programs.iter().map(|k| program_key_name(k).to_string()).collect();
+                if dialogs_on {
+                    what.push(t!("rustyfiles'ın Aç / Kaydet pencereleri").to_string());
+                }
+                let message = format!("{}\n\n• {}", t!("Bu dosya rustyfiles'ın çalıştıracağı programları da değiştiriyor. Yalnızca dosyaya güveniyorsan al:"), what.join("\n• "));
+                // The question goes to the window the click came from first (issue 2635): after the file dialog closes there
+                // may be no active window, and the import then ended here without asking or saying anything.
+                let mut asked = None;
+                for w in [Some(origin), cx.active_window(), cx.windows().first().copied()].into_iter().flatten() {
+                    let message = message.clone();
+                    match w.update(cx, |_, window, cx| {
                         crate::prompt::pick_rich(
                             t!("Ayarları içe aktar"),
                             message,
@@ -6512,19 +6543,31 @@ fn pick_into(_window: &mut Window, cx: &mut App, title: &str, target: PickTarget
                             window,
                             cx,
                         )
-                    });
-                    if let Ok(rx) = asked {
-                        cx.spawn(async move |cx| {
-                            let take = match rx.await {
-                                Ok(0) => true,
-                                Ok(1) => false,
-                                _ => return,
-                            };
-                            cx.update(|cx| crate::settings_transfer::apply_import(text, dialogs, take, cx));
-                        })
-                        .detach();
+                    }) {
+                        Ok(rx) => {
+                            asked = Some(rx);
+                            break;
+                        }
+                        Err(e) => log::warn!("import settings: the question could not be shown on a window: {e}"),
                     }
                 }
+                let Some(rx) = asked else {
+                    log::warn!("import settings: no window could show the question so nothing was imported");
+                    return;
+                };
+                cx.spawn(async move |cx| {
+                    let take = match rx.await {
+                        Ok(0) => true,
+                        Ok(1) => false,
+                        _ => return,
+                    };
+                    cx.update(|cx| {
+                        if !crate::settings_transfer::apply_import(text, dialogs, take, cx) {
+                            notice_on(origin, t!("Ayarları içe aktar"), t!("Ayarlar alınamadı. Ayrıntı günlükte.").into(), cx);
+                        }
+                    });
+                })
+                .detach();
             }
         });
     })
