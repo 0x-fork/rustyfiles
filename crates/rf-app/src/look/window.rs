@@ -394,13 +394,13 @@ impl LookWindow {
             // the screen stays until the task below has placed the window and asks for the
             // draw. A size that does not change draws at once, as before.
             draw_after_resize = size_changes(cur, size);
-            let gen = self.load_gen + 1;
+            let next_gen = self.load_gen + 1;
             cx.spawn_in(window, async move |this, cx| {
                 rf_win::look::win::set_rect(hwnd, rect, scale);
                 if draw_after_resize {
                     // (a newer file stepped to meanwhile draws after its own resize, not this one)
                     let _ = this.update(cx, |this, cx| {
-                        if this.load_gen == gen {
+                        if this.load_gen == next_gen {
                             cx.notify();
                         }
                     });
