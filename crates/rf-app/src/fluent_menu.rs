@@ -1053,12 +1053,12 @@ fn popup_height(items: &[Item], quick: bool, m: &Metrics, opaque: bool) -> f32 {
     level_height(items, quick, m) + if opaque { 2. } else { 0. }
 }
 
-/// Where the first level of a menu of height `h` stands inside `ay..=bottom` when it is opened at `py`: below the pointer when it
-/// fits there, above it when it does not, and never off the area. A click within `EDGE` of the top edge used to fall in the "does
-/// not fit below" branch and land on the *bottom* edge, a screen away from the pointer (issue 1795).
+/// Where the first level of a menu of height `h` stands inside `ay..=bottom` when it is opened at `py`: under the pointer when it
+/// fits there and only as far up as the bottom edge makes it go when it does not. Putting its bottom on the pointer instead sent
+/// the whole menu a menu height away from the click near the bottom of the screen (issue 2539). A click within `EDGE` of the top
+/// edge still hangs from the top edge (issue 1795).
 fn menu_y(ay: f32, bottom: f32, py: f32, h: f32) -> f32 {
-    let y = if py + h > bottom - EDGE { py - h } else { py };
-    y.clamp(ay + EDGE, (bottom - EDGE - h).max(ay + EDGE))
+    py.clamp(ay + EDGE, (bottom - EDGE - h).max(ay + EDGE))
 }
 
 fn keep_open_before_inlined(open: &[usize], inlined_at: Option<usize>) -> bool {
@@ -2177,12 +2177,13 @@ mod tests {
         assert_eq!(menu_y(ay, bottom, 100., h), 100., "past the margin the menu is under the pointer");
     }
 
-    /// The rest of the placement: under the pointer when it fits, above it when it does not, never off the area.
+    /// The rest of the placement: under the pointer when it fits and only as far up as it must go when it does not.
     #[test]
     fn a_menu_stays_inside_the_area_around_the_pointer() {
         use super::menu_y;
         let (ay, bottom) = (0., 1080.);
-        assert_eq!(menu_y(ay, bottom, 1000., 600.), 400., "near the bottom it opens upwards");
+        assert_eq!(menu_y(ay, bottom, 1000., 600.), 472., "near the bottom its foot rests on the bottom edge");
+        assert_eq!(menu_y(ay, bottom, 480., 600.), 472., "a little too low moves it up by that little only");
         assert_eq!(menu_y(ay, bottom, 500., 1064.), 8., "taller than the area: from the top edge, scrolling");
         assert_eq!(menu_y(ay, bottom, 20., 300.), 20., "room below: under the pointer");
         assert_eq!(menu_y(ay, bottom, -40., 600.), 8., "the pointer above the area: the top edge, not the bottom");
