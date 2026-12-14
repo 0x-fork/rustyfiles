@@ -9455,12 +9455,14 @@ impl FolderView {
         let windows_file_explorer_theme = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
         let devices = places.devices.clone();
         let network = places.network.clone();
-        let (hidden, cleared) = {
+        let (hidden, cleared, removed) = {
             let s = cx.global::<crate::settings::Settings>();
-            (s.home_hidden.clone(), s.recent_cleared_ms)
+            (s.home_hidden.clone(), s.recent_cleared_ms, s.recent_removed.clone())
         };
         let shown = |k: &str| !hidden.iter().any(|h| h == k);
-        let recent: Vec<places::Recent> = places.recent.iter().filter(|r| r.used_ms > cleared).cloned().collect();
+        // "Clear" (cleared) and an item taken off on its own (removed, issue 2360) both only hide here until the item is used
+        // again: nothing of Windows' own recent items is touched.
+        let recent: Vec<places::Recent> = places::recent_without_pub(places.recent.iter().filter(|r| r.used_ms > cleared).cloned().collect(), &removed);
         let recent_off = places.recent_off;
         // every tag with how many items carry it
         let tags: Vec<(u32, String, u32, usize)> = {
@@ -9892,6 +9894,11 @@ impl FolderView {
                             };
                             #[cfg(not(windows))]
                             let shift = false;
+                            // Below Windows' own rows, "Remove from recent items" (issue 2360): it takes the item off Home's
+                            // list only; the file and Windows' own recent items are left alone.
+                            let extra = vec![rf_win::ctxmenu::ExtraItem { id: 1, label: t!("Son kullanılanlardan kaldır").to_string(), enabled: true }];
+                            let remove_path = path.clone();
+                            let (tx, rx) = futures::channel::oneshot::channel::<rf_win::ctxmenu::MenuOutcome>();
                             rf_win::sta::run(move |owner| {
                                 #[cfg(windows)]
                                 let pos = {
@@ -9903,8 +9910,23 @@ impl FolderView {
                                 };
                                 #[cfg(not(windows))]
                                 let pos = (0, 0);
-                                if let Err(e) = rf_win::ctxmenu::show_for_one(owner, &path, pos, shift, &[]) {
+                                let outcome = rf_win::ctxmenu::show_for_one(owner, &path, pos, shift, &extra).unwrap_or_else(|e| {
                                     log::warn!("recent item menu: {e:#}");
+                                    rf_win::ctxmenu::MenuOutcome::Dismissed
+                                });
+                                let _ = tx.send(outcome);
+                            });
+                            cx.spawn(async move |_, cx| {
+                                let outcome = rx.await.unwrap_or(rf_win::ctxmenu::MenuOutcome::Dismissed);
+                                if outcome == rf_win::ctxmenu::MenuOutcome::Custom(1) {
+                                    let at = crate::places::now_ms_pub();
+                                    cx.update(|cx| crate::settings::update(cx, |s| {
+                                        if let Some(e) = s.recent_removed.iter_mut().find(|(q, _)| *q == remove_path) {
+                                            e.1 = at;
+                                        } else {
+                                            s.recent_removed.push((remove_path.clone(), at));
+                                        }
+                                    }));
                                 }
                             });
                         })

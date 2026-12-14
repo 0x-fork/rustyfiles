@@ -910,6 +910,10 @@ pub struct Settings {
     /// "Clear" on Home's recent items: only items used after this moment are listed (Windows'
     /// own list of recent items is left alone).
     pub recent_cleared_ms: i64,
+    /// A recent item taken off Home with "Remove from recent items" (issue 2360): (its place, when it was taken off in ms).
+    /// An item used again after that moment comes back; Windows' own list of recent items is left alone, as with the clear above.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_removed: Vec<(std::path::PathBuf, i64)>,
     /// The last searches run with Enter (newest first, ten at most): offered under the empty
     /// search box.
     pub search_history: Vec<String>,
@@ -1882,6 +1886,7 @@ impl Default for Settings {
             home_hidden: Vec::new(),
             home_split_drives: false,
             recent_cleared_ms: 0,
+            recent_removed: Vec::new(),
             search_history: Vec::new(),
             toolbar_hidden: Vec::new(),
             toolbar_order: Vec::new(),
