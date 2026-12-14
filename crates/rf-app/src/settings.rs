@@ -1566,6 +1566,9 @@ pub struct Settings {
     /// Over the desktop only the islands show (translucent); while a window is maximised the full-width bar is there and the islands
     /// turn opaque (the taskbar behaviour of TranslucentTB's dynamic modes, on the dock's band).
     pub dock_backdrop_hide_maximized: bool,
+    /// In the One bar style the bar, its islands and the dock's panels take RustyFiles' theme (Light, Dark, OLED black, a theme folder,
+    /// the accent and the material) instead of the system's glass tones. Off: the dock looks as it always did.
+    pub dock_bar_app_theme: bool,
     /// Place the dock on the bottom or right edge.
     pub dock_position: DockPosition,
     /// The city the dock's weather is for. Empty: no weather and no network request.
@@ -2188,6 +2191,7 @@ impl Default for Settings {
             dock_maximized_backdrop: DockMaximizedBackdrop::Off,
             dock_backdrop_always: false,
             dock_backdrop_hide_maximized: false,
+            dock_bar_app_theme: false,
             dock_position: DockPosition::Bottom,
             dock_weather_city: String::new(),
             dock_weather_location: false,
@@ -3788,6 +3792,7 @@ mod dock_tests {
         let old = Settings::parse_lenient("theme = \"dark\"\n").unwrap();
         assert!(!old.dock_enabled && old.dock_reserve && old.dock_weather_city.is_empty());
         assert!(!old.dock_window_titles);
+        assert!(!old.dock_bar_app_theme);
     }
 
     #[test]
@@ -3891,12 +3896,13 @@ dock_own_notifications = 3
         assert_eq!(Settings::default().dock_position, DockPosition::Bottom);
         assert!(Settings::default().dock_start_icon.is_empty());
         assert!(Settings::parse_lenient("theme = \"dark\"\n").unwrap().dock_start_icon.is_empty());
-        let s = Settings { dock_enabled: true, dock_reserve: false, dock_window_titles: true, dock_position: DockPosition::Right, dock_weather_city: "Erzincan".into(), dock_start_icon: "custom-start.png".into(), ..Default::default() };
+        let s = Settings { dock_enabled: true, dock_reserve: false, dock_window_titles: true, dock_bar_app_theme: true, dock_position: DockPosition::Right, dock_weather_city: "Erzincan".into(), dock_start_icon: "custom-start.png".into(), ..Default::default() };
         let text = toml::to_string_pretty(&s).unwrap();
         let back = Settings::parse_lenient(&text).unwrap();
         assert!(back.dock_enabled);
         assert!(!back.dock_reserve);
         assert!(back.dock_window_titles);
+        assert!(back.dock_bar_app_theme);
         assert_eq!(back.dock_weather_city, "Erzincan");
         assert_eq!(back.dock_start_icon, "custom-start.png");
         assert_eq!(back.dock_position, DockPosition::Right);
