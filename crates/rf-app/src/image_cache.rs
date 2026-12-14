@@ -662,8 +662,8 @@ impl ImageCache {
         })
     }
 
-    /// Returns the custom `desktop.ini` icon for `path` (off-thread check, non-blocking) when `path` is marked as
-    /// customised and specifies a user-chosen icon rather than a stock Windows folder icon.
+    /// Returns the `desktop.ini` icon for a pinned folder at `path` (off-thread check, non-blocking) when the
+    /// folder is marked as customised and the icon is one a pin shows (`folder_icon_shows_on_pin`).
     pub fn custom_folder_icon_ui(&mut self, path: &Path, px: u32, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
         if path.parent().is_none() {
             return None;
@@ -1093,6 +1093,23 @@ pub(crate) fn folder_keeps_shell_icon(dir: &Path, e: &Entry) -> bool {
     folder_path_keeps_shell_icon(&dir.join(&*e.name), e.modified_ms, e.attrs)
 }
 
+/// Whether the icon a `desktop.ini` names shows on a pinned folder (issue 2496). A pin has no type
+/// glyph of its own: the fallback is the plain folder. So a Windows type icon (`Pictures`, `Videos`)
+/// shows there even though it yields to the pack in a listing, and a localised name beside it does not
+/// hide it. Only the plain folder picture itself and OneDrive's sync stamp keep the plain fallback.
+fn folder_icon_shows_on_pin(info: &rf_win::folder_custom::FolderIcon, folder: &Path) -> bool {
+    let expanded = rf_win::folder_custom::expand_env(info.file.trim());
+    let raw = PathBuf::from(&expanded);
+    let file_name = raw.file_name().and_then(|n| n.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+    match file_name.as_str() {
+        "onedrive.exe" => false,
+        "shell32.dll" => !matches!(info.index, 3 | 4 | -4 | -5),
+        "imageres.dll" => !matches!(info.index, -3 | -4 | -5),
+        "windows.storage.dll" => true,
+        _ => folder_icon_is_real(info, folder),
+    }
+}
+
 fn folder_has_custom_icon_on_disk(path: &Path) -> bool {
     #[cfg(target_os = "windows")]
     let marked = std::fs::metadata(path).is_ok_and(|m| {
@@ -1101,7 +1118,7 @@ fn folder_has_custom_icon_on_disk(path: &Path) -> bool {
     });
     #[cfg(not(target_os = "windows"))]
     let marked = false;
-    marked && rf_win::folder_custom::folder_icon_info(path).is_some_and(|info| folder_icon_is_real(&info, path))
+    marked && rf_win::folder_custom::folder_icon_info(path).is_some_and(|info| folder_icon_shows_on_pin(&info, path))
 }
 
 pub(crate) fn folder_path_keeps_shell_icon(path: &Path, modified_ms: i64, attrs: u32) -> bool {
@@ -1122,7 +1139,7 @@ pub(crate) fn folder_path_keeps_shell_icon(path: &Path, modified_ms: i64, attrs:
 #[cfg(test)]
 mod tests {
     // (not `super::*`: the toolkit's glob import brings a `test` attribute of its own that shadows the standard one)
-    use super::{FAILED_RETRY_AFTER, cost, failed_retry_due, file_picture_key, folder_icon_is_real, folder_keeps_shell_icon, forget_pending, refresh_folder_icons, row_icon_px, set_ui_scale, shell_own_picture};
+    use super::{FAILED_RETRY_AFTER, cost, failed_retry_due, file_picture_key, folder_icon_is_real, folder_icon_shows_on_pin, folder_keeps_shell_icon, forget_pending, refresh_folder_icons, row_icon_px, set_ui_scale, shell_own_picture};
     use crate::settings::IconThemePref;
 
     /// Native mode keeps per-folder keys for any READONLY/SYSTEM folder so `Music`, `Videos` and custom folders
@@ -1355,12 +1372,27 @@ mod tests {
         std::fs::write(unmarked.join("desktop.ini"), format!("[.ShellClassInfo]\nIconResource={},0\n", icon.display())).unwrap();
         assert!(!super::folder_has_custom_icon_on_disk(&unmarked));
 
-        // Stock localized Windows folder icons (e.g. Downloads/Documents) yield to Lucide defaults.
+        // A stock Windows type icon shows on a pin: the pin has no type glyph of its own (issue 2496).
         rf_win::folder_custom::set_folder_icon(&custom, Some((r"C:\Windows\System32\imageres.dll", -112))).unwrap();
-        assert!(!super::folder_has_custom_icon_on_disk(&custom));
+        assert!(super::folder_has_custom_icon_on_disk(&custom));
 
         let _ = rf_win::folder_custom::set_folder_icon(&custom, None);
         assert!(!super::folder_has_custom_icon_on_disk(&custom));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A pin shows the type icon its `desktop.ini` names, localised name or not; the plain folder
+    /// picture and OneDrive's stamp keep the plain fallback (issue 2496).
+    #[test]
+    fn a_pin_shows_the_type_icon_its_desktop_ini_names() {
+        use rf_win::folder_custom::FolderIcon;
+        let root = Path::new(r"D:\Users\x\Pictures");
+        let icon = |file: &str, index: i32, _localized: bool| FolderIcon { file: file.to_string(), index };
+        assert!(folder_icon_shows_on_pin(&icon(r"%SystemRoot%\system32\imageres.dll", -113, true), root), "Pictures");
+        assert!(folder_icon_shows_on_pin(&icon(r"%SystemRoot%\system32\imageres.dll", -189, true), root), "Videos");
+        assert!(folder_icon_shows_on_pin(&icon(r"%SystemRoot%\System32\shell32.dll", 127, true), root), "a chosen shell32 icon beside a localised name");
+        assert!(!folder_icon_shows_on_pin(&icon(r"%SystemRoot%\System32\shell32.dll", 3, false), root), "the plain folder");
+        assert!(!folder_icon_shows_on_pin(&icon(r"C:\Program Files\Microsoft OneDrive\OneDrive.exe", 7, false), root), "the OneDrive stamp");
+        assert!(!folder_icon_shows_on_pin(&icon(r"D:\gone\my.ico", 0, false), root), "a missing icon file");
     }
 }
