@@ -1369,6 +1369,11 @@ pub struct FolderView {
     overlays: Option<Arc<std::collections::HashMap<Arc<str>, i32>>>,
     /// Set to stop the questions of a folder left (a slow handler's folder must not hold up the next one).
     overlay_cancel: Arc<AtomicBool>,
+    /// The folder whose overlays are asked for (`None`: overlays off, or not a plain folder), the names already asked in it, the
+    /// names drawn since and not asked yet, and the task asking them in turn.
+    overlay_dir: Option<PathBuf>,
+    overlay_asked: HashSet<Arc<str>>,
+    overlay_want: Vec<Arc<str>>,
     _overlay_task: Option<Task<()>>,
     overlay_soon: Option<Task<()>>,
     /// When git status was last asked for, and a later ask waiting (changes coming in fast).
@@ -1657,6 +1662,9 @@ impl FolderView {
             _git_task: None,
             overlays: None,
             overlay_cancel: Arc::new(AtomicBool::new(false)),
+            overlay_dir: None,
+            overlay_asked: HashSet::new(),
+            overlay_want: Vec::new(),
             _overlay_task: None,
             overlay_soon: None,
             git_last: None,
@@ -2407,33 +2415,69 @@ impl FolderView {
         }));
     }
 
-    /// Asks for the overlays of the current folder's items in the background (`rf_win::overlays`), after a listing. Only plain folders
-    /// on a disk or a share; links are left out (rustyfiles draws their arrow itself), and a huge folder's first items only.
+    /// Starts asking for the overlays of the current folder's items (`rf_win::overlays`), after a listing or a change on the disk.
+    /// Only plain folders on a disk or a share. Only the items drawn are asked, as Explorer does ([`Self::overlay_of`]): every
+    /// handler is asked about every item on one thread, about 0.6 ms an item here, so asking a whole folder up front kept one core
+    /// busy for 3 seconds in a folder of 5 000 files or more (a Discord report of the speed test using one core, 2026-12-13).
     fn refresh_overlays(&mut self, cx: &mut Context<Self>) {
-        const MOST: usize = 5_000;
         self.overlay_cancel.store(true, Ordering::Relaxed);
         self.overlay_cancel = Arc::new(AtomicBool::new(false));
-        let dir = self.location().path().map(|p| p.to_path_buf()).filter(|d| {
+        self._overlay_task = None;
+        self.overlay_asked.clear();
+        self.overlay_want.clear();
+        self.overlay_dir = self.location().path().map(|p| p.to_path_buf()).filter(|d| {
             let s = d.to_string_lossy();
             let plain = (s.len() >= 2 && s.as_bytes()[1] == b':') || (s.starts_with(r"\\") && !s.starts_with(r"\\?\"));
             plain && !self.is_search() && !crate::nav_touch::may_hold_archive(d)
-        });
-        let Some(dir) = dir.filter(|_| cx.global::<crate::settings::Settings>().show_overlays) else {
+        }).filter(|_| cx.global::<crate::settings::Settings>().show_overlays);
+        if self.overlay_dir.is_none() {
             self.overlays = None;
+        }
+        // the items on screen are drawn again and ask (a change on the disk keeps the marks shown until their new answer)
+        cx.notify();
+    }
+
+    /// Asks for the overlays of the names drawn and not asked yet, a batch at a time, until none are left.
+    fn ask_overlays(&mut self, cx: &mut Context<Self>) {
+        if self._overlay_task.is_some() {
             return;
-        };
-        let names: Vec<String> = self.entries.iter().filter(|e| !e.link).take(MOST).map(|e| e.name.to_string()).collect();
-        let cancel = self.overlay_cancel.clone();
-        let work = cx.background_spawn(async move { rf_win::overlays::indexes(&dir, names, cancel) });
+        }
         self._overlay_task = Some(cx.spawn(async move |this, cx| {
-            let got = work.await;
-            let _ = this.update(cx, |v, cx| {
-                let map: std::collections::HashMap<Arc<str>, i32> = got.into_iter().map(|(n, i)| (Arc::from(n), i)).collect();
-                if v.overlays.as_ref().is_none_or(|o| **o != map) {
-                    v.overlays = Some(Arc::new(map));
-                    cx.notify();
+            loop {
+                let Ok(Some((dir, names, cancel))) = this.update(cx, |v, _| {
+                    let names = std::mem::take(&mut v.overlay_want);
+                    if names.is_empty() {
+                        return None;
+                    }
+                    Some((v.overlay_dir.clone()?, names, v.overlay_cancel.clone()))
+                }) else {
+                    break;
+                };
+                let asked = names.clone();
+                let strings: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+                let stop = cancel.clone();
+                let got = cx.background_spawn(async move { rf_win::overlays::indexes(&dir, strings, stop) }).await;
+                if cancel.load(Ordering::Relaxed) {
+                    return;
                 }
-            });
+                let _ = this.update(cx, |v, cx| {
+                    let mut map: std::collections::HashMap<Arc<str>, i32> = v.overlays.as_deref().cloned().unwrap_or_default();
+                    for n in &asked {
+                        map.remove(n);
+                    }
+                    let found: std::collections::HashMap<&str, i32> = got.iter().map(|(n, i)| (n.as_str(), *i)).collect();
+                    for n in &asked {
+                        if let Some(i) = found.get(&**n) {
+                            map.insert(n.clone(), *i);
+                        }
+                    }
+                    if v.overlays.as_ref().is_none_or(|o| **o != map) {
+                        v.overlays = Some(Arc::new(map));
+                        cx.notify();
+                    }
+                });
+            }
+            let _ = this.update(cx, |v, _| v._overlay_task = None);
         }));
     }
 
@@ -2457,14 +2501,20 @@ impl FolderView {
         if !cx.global::<crate::settings::Settings>().show_overlays {
             return None;
         }
-        let index = {
-            let ov = self.overlays.as_ref()?;
-            // (the columns view also shows other folders' items)
-            if self.parent_of(ei)? != self.location().path()? {
-                return None;
-            }
-            *ov.get(&*self.entries.get(ei as usize)?.name)?
-        };
+        self.overlay_dir.as_ref()?;
+        // (the columns view also shows other folders' items)
+        if self.parent_of(ei)? != self.location().path()? {
+            return None;
+        }
+        let e = self.entries.get(ei as usize)?;
+        // links are left out: rustyfiles draws their arrow itself
+        if !e.link && !self.overlay_asked.contains(&e.name) {
+            let name = e.name.clone();
+            self.overlay_asked.insert(name.clone());
+            self.overlay_want.push(name);
+            self.ask_overlays(cx);
+        }
+        let index = *self.overlays.as_ref()?.get(&*self.entries.get(ei as usize)?.name)?;
         let device = ((f32::from(overlay_box(size)) * 2.0) as u32).max(32);
         self.images.update(cx, |c, cx| c.overlay(index, device, cx))
     }
@@ -2494,6 +2544,9 @@ impl FolderView {
         self.overlay_cancel.store(true, Ordering::Relaxed);
         self.overlays = None;
         self._overlay_task = None;
+        self.overlay_dir = None;
+        self.overlay_asked.clear();
+        self.overlay_want.clear();
         self.overlay_soon = None;
         self.renaming = None;
         self._rename_sub = None;
