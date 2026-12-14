@@ -545,7 +545,7 @@ impl Render for SelectView {
                     )
             });
         }
-        // the panel: over glass a wash (or the plain fill until the glass runs); the Acrylic list has no fill of its own
+        // the panel: over glass a wash (or the plain fill until the glass runs); over the Acrylic the menus' dense fill (`popup_fill`)
         let fill = if self.opaque {
             Some(p.card_bg)
         } else {
