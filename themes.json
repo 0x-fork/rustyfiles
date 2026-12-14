@@ -1,0 +1,38 @@
+{
+  "themes": [
+    {
+      "id": "deep-tide",
+      "name": "Deep Tide",
+      "author": "rustyfiles",
+      "by": "rustyfiles",
+      "version": "1.0.0",
+      "description": "Deep sea blues with a teal accent, dark first; its light side is pale sea glass.",
+      "colors": [
+        "#0E1A24",
+        "#152633",
+        "#3DD6C6"
+      ],
+      "file": {
+        "url": "https://raw.githubusercontent.com/gelenmedya/rustyfiles/main/themes/deep-tide/theme.toml",
+        "sha256": "cfb942b4a168edb0cbfc036bca29f06f41dfc6aaf639a2bf76ac9cf9559f2aa0"
+      }
+    },
+    {
+      "id": "glacier",
+      "name": "Glacier",
+      "author": "rustyfiles",
+      "by": "rustyfiles",
+      "version": "1.0.0",
+      "description": "Cool greys with a clear blue accent, light first; its dark side is slate.",
+      "colors": [
+        "#E9EEF3",
+        "#FFFFFF",
+        "#1F5FBF"
+      ],
+      "file": {
+        "url": "https://raw.githubusercontent.com/gelenmedya/rustyfiles/main/themes/glacier/theme.toml",
+        "sha256": "75916997db600da2e0ce5c39e6835c6cf6eeac145f4e2616741f7b2102aa95f5"
+      }
+    }
+  ]
+}

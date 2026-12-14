@@ -17,6 +17,7 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::*;
 
 use crate::addons::{self, AddonInfo, Manifest};
+use crate::themes_market::{self, ThemeInfo, ThemeList};
 use crate::settings_view::{button, card};
 use crate::t;
 use crate::theme::Palette;
@@ -35,6 +36,9 @@ struct State {
     busy: HashMap<String, Busy>,
     /// The last thing that went wrong with an add-on (shown under it until the next try).
     errors: HashMap<String, String>,
+    /// The themes of the store (`themes.json`), read when the page is first shown.
+    themes: Option<Result<ThemeList, String>>,
+    themes_loading: bool,
 }
 
 impl Global for State {}
@@ -708,6 +712,190 @@ fn addon_card(info: &AddonInfo, p: &Palette, cx: &mut App) -> AnyElement {
         .into_any_element()
 }
 
+// ---------------------------------------------------------------- themes
+
+/// One theme's card: its colours as a strip, its words, and the button for where it stands (Install, Apply, Remove).
+fn theme_card(info: &ThemeInfo, p: &Palette, cx: &mut App) -> AnyElement {
+    let key = theme_key(&info.id);
+    let have = themes_market::installed(&info.id);
+    let applied = have && cx.global::<crate::settings::Settings>().theme_folder == info.id;
+    let busy = state(cx).busy.contains_key(&key);
+    let error = state(cx).errors.get(&key).cloned();
+
+    let colors: Vec<gpui_kit::Hsla> = info.colors.iter().filter_map(|c| crate::themes::parse_hex(c)).collect();
+    let strip = h_flex()
+        .w_full()
+        .h(px(52.))
+        .rounded(crate::theme::RADIUS_SM)
+        .border_1()
+        .border_color(p.border)
+        .overflow_hidden()
+        .children(colors.into_iter().enumerate().map(|(n, c)| {
+            // (the first colour is the theme's ground, so it gets the most of the strip)
+            if n == 0 { div().h_full().flex_shrink_0().w(relative(0.5)).bg(c) } else { div().h_full().flex_1().bg(c) }
+        }));
+
+    let mut pills = h_flex().gap_1p5().flex_wrap().items_center().child(maker_badge(p, info.maker(), info.author.as_deref()));
+    if applied {
+        pills = pills.child(pill(p, Some(L::Check), t!("Uygulanıyor"), true));
+    } else if have {
+        pills = pills.child(pill(p, Some(L::CircleCheck), t!("Kurulu"), false));
+    }
+
+    let id = info.id.clone();
+    let footer: AnyElement = if busy {
+        div().text_sm().text_color(p.text_secondary).child(t!("Hazırlanıyor…")).into_any_element()
+    } else if have {
+        let (apply_id, remove_id) = (id.clone(), id.clone());
+        let mut row = h_flex().gap_2().flex_wrap().items_center();
+        if !applied {
+            row = row.child(action(SharedString::from(format!("theme-apply-{id}")), p, t!("Uygula"), true, move |_, cx| {
+                let n = apply_id.clone();
+                crate::settings::update(cx, |s| s.theme_folder = n)
+            }));
+        }
+        row.child(action(SharedString::from(format!("theme-remove-{id}")), p, t!("Kaldır"), false, move |_, cx| remove_theme(remove_id.clone(), cx))).into_any_element()
+    } else {
+        let i = info.clone();
+        h_flex().child(action(SharedString::from(format!("theme-install-{id}")), p, t!("Kur"), true, move |_, cx| install_theme(i.clone(), cx))).into_any_element()
+    };
+
+    tile(p)
+        .child(strip)
+        .child(
+            v_flex()
+                .gap_1()
+                .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(info.name.clone()))
+                .child(pills),
+        )
+        .child(div().flex_1().text_xs().text_color(p.text_secondary).child(info.description.clone()))
+        .child(div().text_xs().text_color(p.text_tertiary).child(format!("v{}", info.version)))
+        .children(error.map(|e| div().text_xs().text_color(p.danger).child(e)))
+        .child(footer)
+        .into_any_element()
+}
+
+/// The key of a theme in the page's state (what is busy, what went wrong); an add-on's id never has a colon.
+fn theme_key(id: &str) -> String {
+    format!("theme:{id}")
+}
+
+fn load_themes(cx: &mut App) {
+    let st = state(cx);
+    if st.themes_loading {
+        return;
+    }
+    st.themes_loading = true;
+    cx.spawn(async move |cx| {
+        let got = cx.background_spawn(async { themes_market::fetch_list() }).await;
+        cx.update(|cx| {
+            let st = cx.global_mut::<State>();
+            st.themes_loading = false;
+            st.themes = Some(got);
+            cx.refresh_windows();
+        });
+    })
+    .detach();
+}
+
+/// Brings a theme into the themes folder, off the interface thread. It is not applied: that is the next click.
+fn install_theme(info: ThemeInfo, cx: &mut App) {
+    let key = theme_key(&info.id);
+    let st = state(cx);
+    st.errors.remove(&key);
+    st.busy.insert(key.clone(), Busy { done: Arc::new(AtomicU64::new(0)), total: 0, cancel: Arc::new(AtomicBool::new(false)) });
+    cx.refresh_windows();
+    cx.spawn(async move |cx| {
+        let id = info.id.clone();
+        let got = cx
+            .background_spawn(async move {
+                let root = crate::themes::dir().ok_or("no folder for themes")?;
+                themes_market::install_in(&root, &info, &|| false)
+            })
+            .await;
+        cx.update(|cx| {
+            // (a theme that is the one in use is read again: its colours may have changed)
+            if got.is_ok() && cx.global::<crate::settings::Settings>().theme_folder == id {
+                crate::themes::set("");
+                crate::themes::set(&id);
+            }
+            let st = cx.global_mut::<State>();
+            st.busy.remove(&key);
+            if let Err(e) = got {
+                st.errors.insert(key, e);
+            }
+            cx.refresh_windows();
+        });
+    })
+    .detach();
+}
+
+/// Removes a theme's folder; when it is the theme in use, the built-in look comes back first.
+fn remove_theme(id: String, cx: &mut App) {
+    if cx.global::<crate::settings::Settings>().theme_folder == id {
+        crate::settings::update(cx, |s| s.theme_folder.clear());
+    }
+    let key = theme_key(&id);
+    let task = cx.background_spawn(async move {
+        let root = crate::themes::dir().ok_or("no folder for themes")?;
+        themes_market::remove_in(&root, &id)
+    });
+    cx.spawn(async move |cx| {
+        let got = task.await;
+        let _ = cx.update(|cx| {
+            let st = state(cx);
+            match got {
+                Ok(()) => {
+                    st.errors.remove(&key);
+                }
+                Err(e) => {
+                    st.errors.insert(key, e);
+                }
+            }
+            cx.refresh_windows();
+        });
+    })
+    .detach();
+}
+
+/// The Themes part of the page.
+fn themes_section(p: &Palette, cols: usize, cx: &mut App) -> Vec<AnyElement> {
+    if state(cx).themes.is_none() {
+        load_themes(cx);
+    }
+    let list = state(cx).themes.clone();
+    let mut out = Vec::new();
+    match list {
+        None => {
+            out.push(heading(p, t!("Temalar"), None));
+            out.push(notice(p, L::LoaderCircle, t!("Tema listesi okunuyor…"), None, None));
+        }
+        Some(Err(e)) => {
+            out.push(heading(p, t!("Temalar"), None));
+            out.push(notice(
+                p,
+                L::CircleAlert,
+                t!("Tema listesi okunamadı"),
+                Some(&e),
+                Some(action("themes-retry", p, t!("Yeniden dene"), true, |_, cx| {
+                    state(cx).themes = None;
+                    load_themes(cx);
+                })),
+            ));
+        }
+        Some(Ok(list)) => {
+            out.push(heading(p, t!("Temalar"), (!list.themes.is_empty()).then(|| list.themes.len().to_string())));
+            if list.themes.is_empty() {
+                out.push(notice(p, L::Palette, t!("Şu an kurulabilecek bir tema yok."), Some(t!("Kendi temanızı Ayarlar › Görünüm › Tema klasörü'nden de kullanabilirsiniz.")), None));
+            } else {
+                let cards: Vec<AnyElement> = list.themes.iter().map(|t| theme_card(t, p, cx)).collect();
+                out.push(grid(cards, cols));
+            }
+        }
+    }
+    out
+}
+
 pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
     if state(cx).manifest.is_none() {
         load(cx);
@@ -774,6 +962,7 @@ pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
         ));
         out.extend(extension_card(info, p, cx));
     }
+    out.extend(themes_section(p, cols, cx));
     let _ = v_flex;
     out
 }
