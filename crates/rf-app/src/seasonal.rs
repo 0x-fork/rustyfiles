@@ -28,8 +28,7 @@ impl Season {
 }
 
 /// THE FLAG: the season an update turned on, or `None`. Set it for the next one in the update that should bring it.
-// (the 2026-27 season, 10 December to 7 January, was taken off on 2026-12-14: no decorations this winter)
-pub const SEASON: Option<Season> = None;
+pub const SEASON: Option<Season> = Some(Season { first: (2026, 12, 10), last: (2027, 1, 7) });
 
 /// The season that holds today, if any.
 pub fn season_now() -> Option<Season> {
