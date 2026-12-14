@@ -209,11 +209,23 @@ pub fn pin_matches(pin: &PinnedApp, group: &str, tasks: &[Task]) -> bool {
     // A browser's installed site (a Chrome, Edge or Brave web app) is an app of its own, run by the browser's program: its windows are
     // not the browser's, and the browser's windows are not its. Only its own id matches it (issue 150: a web app's window went to the
     // browser's pin, and a closed web app's pin took the browser's windows).
-    // A packaged app is the same (issue 2391: a Store app hosted by Edge took the Edge pin through the shared program). Its own id
-    // above is the only match. The host program alone never matches it and its pin never takes the host windows by program.
+    // The same package under another app id is the same app still (issue 2524: ChatGPT's pinned shortcut and its running window name
+    // two entries of one package, so by id alone the window stood beside the pin as a second icon, with no running mark on the pin).
+    // A package renamed by its publisher keeps the publisher's 13 characters under the new name (`OpenAI.ChatGPT_...!ChatGPT` pinned,
+    // `OpenAI.Codex_...!App` running): the same publisher on the same program is the same app. Another publisher on that program is not
+    // (issue 2391: a Store app hosted by Edge took the Edge pin through the shared program, so the program alone never joins them).
+    // A browser's installed site stays strict in the same way (issue 150): only its own id matches it.
+    let pin_publisher = pin.aumid.as_deref().and_then(|id| id.split_once('!').and_then(|(family, _)| family.rsplit_once('_').map(|(_, pubid)| pubid)));
+    let group_publisher = group.split_once('!').and_then(|(family, _)| family.rsplit_once('_').map(|(_, pubid)| pubid));
+    let same_publisher = pin_publisher.is_some() && pin_publisher == group_publisher
+        && pin.aumid.as_deref().is_some_and(looks_packaged)
+        && looks_packaged(group);
+    if same_publisher && pin.exe.is_some() && pin.exe.as_deref() == tasks.first().and_then(|t| t.exe.as_deref()).map(|p| p.to_string_lossy().to_lowercase()).as_deref() {
+        return true;
+    }
     if is_web_app(group)
-        || looks_packaged(group)
-        || pin.aumid.as_deref().is_some_and(|id| is_web_app(id) || looks_packaged(id))
+        || (looks_packaged(group) && !same_publisher)
+        || pin.aumid.as_deref().is_some_and(|id| is_web_app(id) || (looks_packaged(id) && !same_publisher))
     {
         return false;
     }
@@ -881,6 +893,30 @@ mod tests {
         assert_eq!(a.len(), 2, "Edge stands on its own when only the Store app is pinned");
         assert!(a[0].windows.is_empty(), "the Store app pin stays empty");
         assert_eq!(a[1].windows, vec![2]);
+    }
+
+    #[test]
+    fn a_pinned_store_app_takes_its_window_under_another_id_of_the_same_package() {
+        // Issue 2524: ChatGPT pinned shows no running mark and a second ChatGPT icon stands apart. Its pinned shortcut and its
+        // running window name two entries of one package (the package renamed when the app was unified under OpenAI.Codex), so the
+        // ids differ and, since #2400, the shared program could not join them either: the same package is the same app.
+        const CHATGPT_EXE: &str = r"C:\Program Files\WindowsApps\OpenAI.Codex_26.1201.5006.0_x64__2p2nqsd0c76g0\app\ChatGPT.exe";
+        const PINNED: &str = "OpenAI.ChatGPT_2p2nqsd0c76g0!ChatGPT";
+        const RUNNING: &str = "OpenAI.Codex_2p2nqsd0c76g0!App";
+        let chatgpt = pin("ChatGPT", Some(CHATGPT_EXE), Some(PINNED));
+        let window = task(1, CHATGPT_EXE, Some(RUNNING));
+        assert!(pin_matches(&chatgpt, &window.group(), std::slice::from_ref(&window)), "another entry of the same package is this app");
+        let items = merge(&[chatgpt.clone()], vec![group(vec![window])], 0);
+        let a = apps(&items);
+        assert_eq!(a.len(), 1, "one ChatGPT, not a pin and a second icon");
+        assert_eq!(a[0].windows, vec![1], "the pin carries the running mark");
+        assert!(a[0].pinned && a[0].running());
+        // another package on the same program is still another app (issue 2391's rule is untouched)
+        let other_window = task(2, CHATGPT_EXE, Some("AmazonVideo.PrimeVideo_pwbj9vvecjh7j!App"));
+        assert!(!pin_matches(&chatgpt, &other_window.group(), std::slice::from_ref(&other_window)), "a different package never joins by program");
+        // and a window naming no package id at all still does not join a packaged pin by program
+        let plain_window = task(3, CHATGPT_EXE, None);
+        assert!(!pin_matches(&chatgpt, &plain_window.group(), std::slice::from_ref(&plain_window)), "no package on the window: the host program alone is not this app");
     }
 
     #[test]
