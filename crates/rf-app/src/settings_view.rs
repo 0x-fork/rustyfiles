@@ -308,7 +308,7 @@ const FIND_MARK_FOR: std::time::Duration = std::time::Duration::from_millis(1600
 
 /// A setting's row as drawn: when a search result was picked for it, with a soft accent wash, and the page scrolled (at its first paint)
 /// so that the row stands near the top.
-fn found_mark(title: &str, p: &Palette, row: Div) -> Div {
+fn found_mark<E: Styled + ParentElement>(title: &str, p: &Palette, row: E) -> E {
     if collecting() || !FIND.with(|f| f.borrow().as_ref().is_some_and(|t| t.title == title)) {
         return row;
     }
