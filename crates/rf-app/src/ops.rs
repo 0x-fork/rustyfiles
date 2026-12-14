@@ -45,6 +45,7 @@ const MENU_HYPERDOWNLOAD: u32 = 24;
 const MENU_FERRY: u32 = 25;
 const MENU_COPY_NAME: u32 = 26;
 const MENU_COPY_STEM: u32 = 27;
+const MENU_REMOVE_TAG: u32 = 28;
 /// The rows of the classic menu's second menu for Ferry: a device nearby each, then the settings.
 const MENU_FERRY_BASE: u32 = 10_000;
 
@@ -59,7 +60,7 @@ pub(crate) fn classic_extra_shown(id: u32, background: bool, mp: &crate::setting
         MENU_COPY_PATH | MENU_COPY_NAME | MENU_COPY_STEM => background || mp.copy_path,
         MENU_TERMINAL | MENU_TERMINAL_ADMIN => mp.terminal,
         MENU_EXTRACT_HERE | MENU_EXTRACT_SMART | MENU_EXTRACT_TO | MENU_EXTRACT_PICK | MENU_ZIP | MENU_7Z => mp.compress,
-        MENU_TAGS => mp.tags,
+        MENU_TAGS | MENU_REMOVE_TAG => mp.tags,
         MENU_SHELF => mp.shelf,
         _ => true,
     }
@@ -450,7 +451,11 @@ impl FolderView {
         cx.spawn_in(window, async move |this, cx| {
             let errors = task.await;
             let _ = this.update_in(cx, |v, window, cx| {
-                v.soft_reload(cx);
+                if matches!(v.location(), rf_core::Location::Tag(_)) {
+                    v.refresh(cx);
+                } else {
+                    v.soft_reload(cx);
+                }
                 if !errors.is_empty() {
                     log::warn!("rotate: {}", errors.join("; "));
                     crate::prompt::show(
@@ -1265,6 +1270,11 @@ impl FolderView {
         let background = background || items.is_empty();
         // From the listing, not the disk: a stat here could hang on an offline network path.
         let single_dir = items.len() == 1 && self.selected_is_single_dir();
+        let tag_view_id = if let rf_core::Location::Tag(id) = self.location().clone() {
+            Some(id)
+        } else {
+            None
+        };
         let item = |id: u32, label: &str| ExtraItem { id, label: label.to_string(), enabled: true };
         let extra: Vec<ExtraItem> = if background {
             vec![
@@ -1316,6 +1326,9 @@ impl FolderView {
             v.push(item(MENU_ZIP, t!("ZIP olarak sıkıştır")));
             v.push(item(MENU_7Z, t!("7z olarak sıkıştır")));
             v.push(item(MENU_TAGS, t!("Etiketle…")));
+            if tag_view_id.is_some() {
+                v.push(item(MENU_REMOVE_TAG, t!("Etiketi kaldır")));
+            }
             v.push(item(MENU_SHELF, t!("Rafa ekle\tCtrl+Shift+S")));
             // as in our own menu, where it is a submenu (issue 1074: "Send with Ferry" was missing with "Always the classic
             // Windows menu" on); here it opens a second menu with the devices, as "Tag…" does
@@ -1457,6 +1470,15 @@ impl FolderView {
                     }
                 }
                 MenuOutcome::Custom(MENU_TAGS) => v.tag_menu(tag_items.clone(), cx),
+                MenuOutcome::Custom(MENU_REMOVE_TAG) => {
+                    if let Some(id) = tag_view_id {
+                        crate::tags::update(cx, |t| {
+                            let on: Vec<PathBuf> =
+                                tag_items.iter().filter(|p| t.has(p, id)).cloned().collect();
+                            t.toggle(&on, id);
+                        });
+                    }
+                }
                 MenuOutcome::Custom(MENU_FERRY) => v.ferry_menu(tag_items.clone(), cx),
                 MenuOutcome::Custom(MENU_SHELF) => cx.emit(crate::folder_view::FolderEvent::AddToShelf(tag_items.clone())),
                 MenuOutcome::Custom(MENU_OTHER_OPEN) => {
