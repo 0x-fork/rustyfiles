@@ -446,9 +446,9 @@ pub fn folder_has_own_icon(attrs: u32) -> bool {
     attrs & (READONLY | SYSTEM) != 0
 }
 
-/// Extensions whose icon differs per file (must not be cached by extension).
+/// Extensions whose icon differs per file. They must not be cached by extension. CorelDRAW gives each CDR file a picture of its own design as its icon (issue 1966). Cached by extension the first design stood for every CDR file.
 pub fn has_unique_icon(ext: &str) -> bool {
-    matches!(ext, "exe" | "lnk" | "ico" | "url" | "cur" | "ani" | "scr" | "cpl" | "msc" | "appref-ms" | "website")
+    matches!(ext, "exe" | "lnk" | "ico" | "url" | "cur" | "ani" | "scr" | "cpl" | "msc" | "appref-ms" | "website" | "cdr")
 }
 
 pub struct Request {
@@ -796,6 +796,12 @@ mod tests {
         assert_eq!(super::next_index(&timed, |x| x.0, |x| x.1), Some(2));
         assert_eq!(super::next_index(&timed[..2], |x| x.0, |x| x.1), Some(0), "an older frame still serves");
         assert_eq!(super::next_index(&timed[1..2], |x| x.0, |x| x.1), None, "nothing quick is waiting");
+    }
+
+    #[test]
+    fn a_corel_design_has_an_icon_of_its_own() {
+        assert!(super::has_unique_icon("cdr"));
+        assert!(!super::has_unique_icon("txt"));
     }
 
     #[test]
