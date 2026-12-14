@@ -16,6 +16,18 @@ enum Slot {
     Pending,
     Ready(Arc<RenderImage>),
     Failed,
+    /// The picture the user is looking at could not be made at this moment (issue 2494). It is asked for again once
+    /// [`FAILED_RETRY_AFTER`] has passed. One refusal from the shell used to keep the file icon in the preview pane
+    /// for the rest of the session even though the same picture usually comes on a later try.
+    FailedAt(std::time::Instant),
+}
+
+/// How long a failed preview picture rests before it may be asked for again. The rest keeps a picture that truly
+/// cannot be made from being queued again on every draw.
+const FAILED_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
+
+fn failed_retry_due(failed_at: std::time::Instant, now: std::time::Instant) -> bool {
+    now.duration_since(failed_at) >= FAILED_RETRY_AFTER
 }
 
 /// Result of a freedesktop-pack lookup. `Native` hands the row back to the shell icon path;
@@ -307,6 +319,7 @@ impl ImageCache {
                                     }
                                     Slot::Ready(img)
                                 }
+                                None if r.urgent => Slot::FailedAt(std::time::Instant::now()),
                                 None => Slot::Failed,
                             };
                             c.map.insert(r.key, slot);
@@ -372,7 +385,7 @@ impl ImageCache {
                 dropped_keys.push(*k);
                 false
             }
-            Slot::Failed => {
+            Slot::Failed | Slot::FailedAt(_) => {
                 dropped_keys.push(*k);
                 false
             }
@@ -405,9 +418,13 @@ impl ImageCache {
                 }
             }
         }
+        // a preview picture that failed a while ago is asked for again below (issue 2494)
+        if matches!(self.map.get(&key), Some(Slot::FailedAt(at)) if failed_retry_due(*at, std::time::Instant::now())) {
+            self.map.remove(&key);
+        }
         match self.map.get(&key) {
             Some(Slot::Ready(img)) => Some(img.clone()),
-            Some(Slot::Pending) | Some(Slot::Failed) => None,
+            Some(Slot::Pending) | Some(Slot::Failed) | Some(Slot::FailedAt(_)) => None,
             None if !is_thumb && let Some(img) = shared_icon(key) => {
                 self.map.insert(key, Slot::Ready(img.clone()));
                 Some(img)
@@ -530,7 +547,7 @@ impl ImageCache {
         match self.map.get(&key) {
             Some(Slot::Ready(im)) => return PackPicture::Ready(im.clone()),
             Some(Slot::Pending) => return PackPicture::Pending,
-            Some(Slot::Failed) => return PackPicture::Native,
+            Some(Slot::Failed) | Some(Slot::FailedAt(_)) => return PackPicture::Native,
             None => {}
         }
         self.map.insert(key, Slot::Pending);
@@ -1054,7 +1071,7 @@ pub(crate) fn folder_path_keeps_shell_icon(path: &Path, modified_ms: i64, attrs:
 #[cfg(test)]
 mod tests {
     // (not `super::*`: the toolkit's glob import brings a `test` attribute of its own that shadows the standard one)
-    use super::{cost, file_picture_key, folder_icon_is_real, folder_keeps_shell_icon, forget_pending, refresh_folder_icons, row_icon_px, set_ui_scale, shell_own_picture};
+    use super::{FAILED_RETRY_AFTER, cost, failed_retry_due, file_picture_key, folder_icon_is_real, folder_keeps_shell_icon, forget_pending, refresh_folder_icons, row_icon_px, set_ui_scale, shell_own_picture};
     use crate::settings::IconThemePref;
 
     /// Native mode keeps per-folder keys for any READONLY/SYSTEM folder so `Music`, `Videos` and custom folders
@@ -1116,6 +1133,16 @@ mod tests {
         assert_ne!(pane, file_picture_key(true, dir, "a.jpg", &6u64, 384), "a changed file is a new picture");
         assert_ne!(pane, file_picture_key(true, dir, "a.jpg", &5u64, 1280), "another size is another picture");
     }
+    /// A preview picture that failed once is asked for again after its rest (issue 2494). Before the rest ends it
+    /// stays failed so a picture that cannot be made is not queued again on every draw.
+    #[test]
+    fn a_failed_preview_picture_is_asked_for_again_after_its_rest() {
+        let failed_at = std::time::Instant::now();
+        assert!(!failed_retry_due(failed_at, failed_at));
+        assert!(!failed_retry_due(failed_at, failed_at + FAILED_RETRY_AFTER / 2));
+        assert!(failed_retry_due(failed_at, failed_at + FAILED_RETRY_AFTER));
+    }
+
     /// An old `icon_theme = "xp"` setting is inert: the shell still owns every picture.
     #[test]
     fn a_legacy_xp_setting_keeps_shell_icons() {
