@@ -77,6 +77,36 @@ pub fn place_on_edge(glass: Rect, size: (f32, f32), scale: f32, side: Side, work
     }
 }
 
+/// A panel placed by [`place_on_edge`] moved inward until it also stands clear of the other islands in `others`. The side islands
+/// are shorter than the middle one and their bottoms are on one line. A wide panel lined up with a side island therefore reaches
+/// over the middle island while its foot is still below the middle island top. The two then overlap on screen (issue 2492). A panel
+/// that reaches no other island is left where it was. One pushed against the far side of `work` gives up size instead of leaving it.
+pub fn clear_of_islands(panel: Rect, others: &[Rect], scale: f32, work: Rect, edge: DockEdge) -> Rect {
+    let gap = px(GAP, scale);
+    match edge {
+        DockEdge::Bottom => {
+            let bottom = others
+                .iter()
+                .filter(|o| o.width() > 0 && o.height() > 0 && o.left < panel.right && o.right > panel.left)
+                .map(|o| o.top - gap)
+                .fold(panel.bottom, i32::min)
+                .max(work.top + 1);
+            let top = (bottom - panel.height()).max(work.top);
+            Rect::from_xywh(panel.left, top, panel.width(), (bottom - top).max(1))
+        }
+        DockEdge::Right => {
+            let right = others
+                .iter()
+                .filter(|o| o.width() > 0 && o.height() > 0 && o.top < panel.bottom && o.bottom > panel.top)
+                .map(|o| o.left - gap)
+                .fold(panel.right, i32::min)
+                .max(work.left + 1);
+            let left = (right - panel.width()).max(work.left);
+            Rect::from_xywh(left, panel.top, (right - left).max(1), panel.height())
+        }
+    }
+}
+
 /// What a click on a panel's button does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Toggle {
@@ -536,6 +566,38 @@ mod tests {
         assert_eq!(status, Rect::new(-530, 568, -80, 1068));
         assert!(work.covers(&start));
         assert!(work.covers(&status));
+    }
+
+    #[test]
+    fn a_wide_panel_stands_clear_of_the_taller_middle_island() {
+        // issue 2492: the side island is 48 high and the middle one 72 with their bottoms on one line. The Start panel is wide
+        // enough to reach over the middle island. Placed from the side island alone its foot sat below the middle island top.
+        let work = Rect::new(0, 0, 1920, 1032);
+        let left = Rect::from_xywh(12, 974, 330, 48);
+        let middle = Rect::from_xywh(620, 950, 680, 72);
+        let placed = place(left, (642.0, 720.0), 1.0, Side::Left, work);
+        assert!(placed.right > middle.left && placed.bottom > middle.top, "the overlap the issue shows");
+        let clear = clear_of_islands(placed, &[middle], 1.0, work, DockEdge::Bottom);
+        assert_eq!(clear.bottom, middle.top - 8, "the same gap above the middle island");
+        assert_eq!(clear.height(), placed.height(), "it moves up whole");
+        assert!(work.covers(&clear));
+        // a panel that reaches no other island stays where it was
+        let narrow = place(left, (400.0, 500.0), 1.0, Side::Left, work);
+        assert_eq!(clear_of_islands(narrow, &[middle], 1.0, work, DockEdge::Bottom), narrow);
+        // pushed against the top of the work area it gives up height instead of leaving it
+        let tall = place(left, (642.0, 1000.0), 1.0, Side::Left, work);
+        let clear = clear_of_islands(tall, &[middle], 1.0, work, DockEdge::Bottom);
+        assert_eq!((clear.top, clear.bottom), (work.top, middle.top - 8));
+        // the right edge dock is the same picture turned: the middle column reaches further left than the side one
+        let work = Rect::new(0, 0, 1840, 1080);
+        let top = Rect::from_xywh(1780, 12, 48, 180);
+        let middle = Rect::from_xywh(1756, 300, 72, 480);
+        let placed = place_on_edge(top, (642.0, 720.0), 1.0, Side::Left, work, DockEdge::Right);
+        assert!(placed.bottom > middle.top && placed.right > middle.left, "the overlap turned");
+        let clear = clear_of_islands(placed, &[middle], 1.0, work, DockEdge::Right);
+        assert_eq!(clear.right, middle.left - 8);
+        assert_eq!(clear.width(), placed.width(), "it moves in whole");
+        assert!(work.covers(&clear));
     }
 
     #[test]
