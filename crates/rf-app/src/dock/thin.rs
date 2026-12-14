@@ -106,11 +106,12 @@ struct MonThin {
 }
 
 impl MonThin {
-    fn new(mon: MonId, enabled: bool) -> MonThin {
+    fn new(mon: MonId, enabled: bool, keep_thin_on_hover: bool) -> MonThin {
         let mut grow = Presence::new(plan::hover_duration(crate::settings::animations()));
         grow.enter(0);
         let mut model = Model::new();
         model.inputs.enabled = enabled;
+        model.inputs.keep_thin_on_hover = keep_thin_on_hover;
         MonThin { mon, model, zone: None, grow, waker: None, wake_gen: 0 }
     }
 }
@@ -119,6 +120,8 @@ struct ThinHost {
     mons: Vec<MonThin>,
     /// The thin-dock setting (`dock_thin_when_maximized`) is on.
     enabled: bool,
+    /// The dock stays thin under the pointer while a maximised window stands on its band.
+    keep_thin_on_hover: bool,
     /// Either the thin dock OR the maximised backdrop needs maximised-window tracking (`ZoomWatch`).
     watch_maximized: bool,
     /// True after `watch_maximized` turns on until the first `read_maximized` walk completes (`apply_maximized`), so
@@ -162,6 +165,11 @@ fn me(cx: &mut App) -> Option<&mut ThinHost> {
 /// How thin the middle island of this dock is at this moment (the full dock when the feature never made it thin).
 pub fn squeeze(mon: MonId, cx: &App) -> Squeeze {
     cx.try_global::<ThinHost>().and_then(|h| h.mon(mon).map(|m| Squeeze::at(m.grow.value(h.now_ms())))).unwrap_or(Squeeze::FULL)
+}
+
+/// Whether this maximised dock is set to stay thin under the pointer while its icon magnification remains active.
+pub fn keep_thin_on_hover(mon: MonId, cx: &App) -> bool {
+    cx.try_global::<ThinHost>().and_then(|h| h.mon(mon).map(|m| m.model.inputs.keep_thin_on_hover)).unwrap_or(false)
 }
 
 /// The island is growing or shrinking: another frame is wanted.
@@ -272,11 +280,12 @@ pub fn start(cx: &mut App) {
     }
     let (tx, mut rx) = unbounded::<()>();
     *KICK.lock().unwrap_or_else(|p| p.into_inner()) = Some(tx);
-    let mons: Vec<MonThin> = host::dock_monitors(cx).into_iter().map(|(id, _)| MonThin::new(id, false)).collect();
+    let mons: Vec<MonThin> = host::dock_monitors(cx).into_iter().map(|(id, _)| MonThin::new(id, false, false)).collect();
     log::info!("dock: the thin dock starts with docks {:?}", mons.iter().map(|m| m.mon.0).collect::<Vec<_>>());
     cx.set_global(ThinHost {
         mons,
         enabled: false,
+        keep_thin_on_hover: false,
         watch_maximized: false,
         first_read_pending: false,
         one_bar: false,
@@ -315,11 +324,12 @@ pub fn docks_changed(cx: &mut App) {
     let ids: Vec<MonId> = host::dock_monitors(cx).into_iter().map(|(id, _)| id).collect();
     let Some(h) = me(cx) else { return };
     let enabled = h.enabled;
+    let keep_thin_on_hover = h.keep_thin_on_hover;
     let watch_maximized = h.watch_maximized;
     h.mons.retain(|m| ids.contains(&m.mon));
     let have: Vec<MonId> = h.mons.iter().map(|m| m.mon).collect();
     for id in rf_win::dock::monitors::new_ids(&have, &ids) {
-        h.mons.push(MonThin::new(id, enabled));
+        h.mons.push(MonThin::new(id, enabled, keep_thin_on_hover));
     }
     log::info!("dock: the thin dock follows docks {:?}", h.mons.iter().map(|m| m.mon.0).collect::<Vec<_>>());
     layout_applied(cx);
@@ -331,26 +341,29 @@ pub fn docks_changed(cx: &mut App) {
 
 /// The settings were read: follow the thin-dock and maximised-backdrop switches.
 pub fn on_settings(cx: &mut App) {
-    let (want_thin, want_backdrop, one_bar) = cx.try_global::<Settings>().map_or((false, false, false), |s| {
+    let (want_thin, keep_thin_on_hover, want_backdrop, one_bar) = cx.try_global::<Settings>().map_or((false, false, false, false), |s| {
         // (task buttons live in the thin bar: the bar is thin with them whatever the thin-dock switch says)
         (
             s.dock_thin_when_maximized || titles_wanted(s),
+            s.dock_thin_when_maximized && s.dock_keep_thin_on_hover,
             s.dock_maximized_backdrop.needs_maximized_watch(s.dock_backdrop_always, s.dock_backdrop_hide_maximized),
             (s.dock_backdrop_always || s.dock_backdrop_hide_maximized) && s.dock_maximized_backdrop.is_on(),
         )
     });
     let want_watch = want_thin || want_backdrop;
     let Some(h) = me(cx) else { return };
-    if h.enabled == want_thin && h.watch_maximized == want_watch && h.one_bar == one_bar {
+    if h.enabled == want_thin && h.keep_thin_on_hover == keep_thin_on_hover && h.watch_maximized == want_watch && h.one_bar == one_bar {
         return;
     }
     h.one_bar = one_bar;
     let was_thin = h.enabled;
+    h.keep_thin_on_hover = keep_thin_on_hover;
     let was_watch = h.watch_maximized;
     h.enabled = want_thin;
     h.watch_maximized = want_watch;
     for m in &mut h.mons {
         m.model.inputs.enabled = want_thin;
+        m.model.inputs.keep_thin_on_hover = keep_thin_on_hover;
     }
     ENABLED.store(want_watch, Ordering::Relaxed);
     if want_watch && !was_watch {
@@ -613,7 +626,8 @@ fn next_poll(near: bool) -> u64 {
 /// thin middle island grew back to full size whenever one of them opened over a full-screen window (the dock
 /// should not grow when the tray opens).
 fn open_anything(cx: &App) -> bool {
-    super::app_menu::is_open(cx) || super::island_menu::is_open_on(host::Kind::Middle, cx) || super::hover_preview::is_shown(cx)
+    let keep_thin = cx.try_global::<Settings>().is_some_and(|s| s.dock_thin_when_maximized && s.dock_keep_thin_on_hover);
+    super::app_menu::is_open(cx) || super::island_menu::is_open_on(host::Kind::Middle, cx) || (!keep_thin && super::hover_preview::is_shown(cx))
 }
 
 fn reevaluate_all(cx: &mut App) {

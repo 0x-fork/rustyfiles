@@ -256,6 +256,8 @@ impl Intent {
 pub struct Inputs {
     /// The setting "Pencere büyütüldüğünde dock'u incelt".
     pub enabled: bool,
+    /// Keep a maximised window's dock thin even when the pointer is over it.
+    pub keep_thin_on_hover: bool,
     /// A window the user can see stands on the band on the dock's monitor: a maximised one, or one docked to the band's edge under
     /// the dock ([`counts_as_maximized`]).
     pub maximized: bool,
@@ -305,8 +307,9 @@ impl Follower {
             return Verdict { thin: false, wake_at: None };
         }
         let seen = *self.seen_since.get_or_insert(now);
-        // near or something open: grown, and the wait starts again from the moment both are over
-        if i.near || i.open {
+        // near or something open: grown, and the wait starts again from the moment both are over. A user can keep the dock thin under
+        // the pointer while still using its own icon magnification.
+        if (i.near && !i.keep_thin_on_hover) || i.open {
             self.thin = false;
             self.away_since = None;
             return Verdict { thin: false, wake_at: None };
@@ -434,6 +437,7 @@ impl Model {
     /// whether `near` or `open` changed, which asks for a [`Model::look`].
     pub fn observe(&mut self, inside: Option<bool>, button: bool, open: bool) -> bool {
         let near = match inside {
+            _ if self.inputs.keep_thin_on_hover => false,
             _ if !self.inputs.maximized => false,
             // (a press that began on the dock and slipped out of the zone: still near)
             Some(inside) => inside || (button && self.inputs.near),
@@ -450,6 +454,10 @@ impl Model {
     /// `slack`: the zone's. Returns whether `near` or `open` changed, and whether a pointer is being waited on (the caller looks
     /// again soon then: a pointer that has stopped sends no more events).
     pub fn observe_pointer(&mut self, now: u64, at: Option<(i32, i32)>, inside: Option<bool>, button: bool, open: bool, slack: i32) -> (bool, bool) {
+        if self.inputs.keep_thin_on_hover {
+            self.intent.outside();
+            return (self.observe(Some(false), button, open), false);
+        }
         let mut waiting = false;
         let inside = match (inside, at) {
             (Some(true), Some((x, y))) if self.inputs.maximized && !self.inputs.near => {

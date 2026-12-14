@@ -1493,7 +1493,14 @@ impl Render for MiddleIsland {
         };
         self.bell_x = pointer;
         // (no bell while the dock is thin; it comes in with the growth, and task buttons do not grow at all)
-        let height = if titles { 0.0 } else { sq.bell(height) };
+        // A thin dock can stay thin under the pointer while the icon magnification setting still runs over it.
+        let height = if titles {
+            0.0
+        } else if super::thin::keep_thin_on_hover(mon, cx) {
+            height
+        } else {
+            sq.bell(height)
+        };
         let frame = match pointer {
             Some(x) if height > 0.0 && strength != magnify::Strength::Off => {
                 let x = if compact { sq.rest_pointer_x(x, rest_width, &self.slots, &rest) } else { x };
