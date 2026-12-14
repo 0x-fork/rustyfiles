@@ -631,19 +631,31 @@ fn trim_separators(items: &mut Vec<ShellItem>) {
     }
 }
 
+/// Flags for `IContextMenu::QueryContextMenu`.
+///
+/// `CMF_ASYNCVERBSTATE` is only passed on Windows 11: Explorer asks for it so Windows omits commands registered for Windows 11's
+/// new menu (e.g. Bandizip's "Bandizip >" over its own classic rows). On Windows 10 there is no new menu, so omitting the flag
+/// lets `DefContextMenu` compute `IExplorerCommand` states synchronously without putting items in greyed out first.
+fn query_flags(can_rename: bool, extended: bool, is_win11: bool) -> u32 {
+    let mut flags = CMF_NORMAL | CMF_EXPLORE;
+    if is_win11 {
+        flags |= CMF_ASYNCVERBSTATE;
+    }
+    if can_rename {
+        flags |= CMF_CANRENAME;
+    }
+    if extended {
+        flags |= CMF_EXTENDEDVERBS;
+    }
+    flags
+}
+
 fn build_ex(owner: HWND, target: &ShellTarget, extended: bool, defer: bool) -> anyhow::Result<(u64, Vec<ShellItem>)> {
     let (cm, can_rename, site) = context_menu_for(owner, target)?;
     unsafe {
         let hmenu = CreatePopupMenu()?;
-        // CMF_ASYNCVERBSTATE as Explorer asks: without it, Windows also puts into the classic menu the commands a program registers
-        // for Windows 11's new menu (Bandizip's "Bandizip >" over its own classic rows), which the new menu's list already has
-        let mut flags = CMF_NORMAL | CMF_EXPLORE | CMF_ASYNCVERBSTATE;
-        if can_rename {
-            flags |= CMF_CANRENAME;
-        }
-        if extended {
-            flags |= CMF_EXTENDEDVERBS;
-        }
+        let is_win11 = crate::osver::is_win11();
+        let flags = query_flags(can_rename, extended, is_win11);
         if let Err(e) = cm.QueryContextMenu(hmenu, 0, 1, 0x7FFF, flags).ok() {
             let _ = DestroyMenu(hmenu);
             return Err(e.into());
@@ -659,11 +671,18 @@ fn build_ex(owner: HWND, target: &ShellTarget, extended: bool, defer: bool) -> a
         let mut items = read_menu(&cm, cm3.as_ref(), cm2.as_ref(), hmenu, 0, defer.then_some(&mut deferred));
         // A command asked for with CMF_ASYNCVERBSTATE is put in greyed out and gets its real state a moment later, from the
         // handler's own thread, on the live menu: File Explorer shows the menu long enough to see it, a menu read once does not.
-        // Notepad++'s "Edit with Notepad++" stayed grey this way on some PCs (issues 1713, 1793). So wait briefly, then read again.
-        if needs_state_wait(&items) {
-            pump_messages_for(150);
-            let fresh = read_menu(&cm, cm3.as_ref(), cm2.as_ref(), hmenu, 0, None);
-            apply_states(&mut items, &fresh);
+        // Notepad++'s "Edit with Notepad++" stayed grey this way on some PCs (issues 1713, 1793, 2599). Poll in short steps and
+        // return as soon as all greyed-out async items have updated.
+        if is_win11 && !items.is_empty() && needs_state_wait(&items) {
+            const STEP_MS: u64 = 25;
+            const MAX_WAIT_MS: u64 = 600;
+            let mut waited = 0;
+            while waited < MAX_WAIT_MS && needs_state_wait(&items) {
+                pump_messages_for(STEP_MS);
+                waited += STEP_MS;
+                let fresh = read_menu(&cm, cm3.as_ref(), cm2.as_ref(), hmenu, 0, None);
+                apply_states(&mut items, &fresh);
+            }
         }
         let ext = open_with_ext(target);
         if let Some(ext) = &ext {
@@ -1070,15 +1089,7 @@ fn run_menu(
 ) -> anyhow::Result<MenuOutcome> {
     unsafe {
         let hmenu = CreatePopupMenu()?;
-        // CMF_ASYNCVERBSTATE as Explorer asks: without it, Windows also puts into the classic menu the commands a program registers
-        // for Windows 11's new menu (Bandizip's "Bandizip >" over its own classic rows), which the new menu's list already has
-        let mut flags = CMF_NORMAL | CMF_EXPLORE | CMF_ASYNCVERBSTATE;
-        if can_rename {
-            flags |= CMF_CANRENAME;
-        }
-        if extended {
-            flags |= CMF_EXTENDEDVERBS;
-        }
+        let flags = query_flags(can_rename, extended, crate::osver::is_win11());
         if let Err(e) = cm.QueryContextMenu(hmenu, 0, 1, 0x7FFF, flags).ok() {
             let _ = DestroyMenu(hmenu);
             return Err(e.into());
@@ -1247,6 +1258,18 @@ mod tests {
     }
 
     #[test]
+    fn query_flags_uses_async_verb_state_only_on_win11() {
+        let win10 = super::query_flags(false, false, false);
+        assert_eq!(win10 & super::CMF_ASYNCVERBSTATE, 0);
+        assert_ne!(win10 & super::CMF_EXPLORE, 0);
+
+        let win11 = super::query_flags(true, true, true);
+        assert_ne!(win11 & super::CMF_ASYNCVERBSTATE, 0);
+        assert_ne!(win11 & super::CMF_CANRENAME, 0);
+        assert_ne!(win11 & super::CMF_EXTENDEDVERBS, 0);
+    }
+
+    #[test]
     fn state_wait_only_for_unexplained_grey_rows() {
         assert!(!needs_state_wait(&[leaf(1, "open", true), leaf(2, "paste", false)]));
         assert!(needs_state_wait(&[leaf(1, "open", true), leaf(2, "", false)]));
@@ -1255,8 +1278,10 @@ mod tests {
     #[test]
     fn fresh_states_are_applied_by_id() {
         let mut items = vec![leaf(1, "", false), leaf(2, "open", true)];
+        assert!(needs_state_wait(&items));
         apply_states(&mut items, &[leaf(1, "", true), leaf(2, "open", true)]);
         assert!(items[0].enabled && items[1].enabled);
+        assert!(!needs_state_wait(&items));
     }
     #[test]
     fn only_a_single_shortcut_is_looked_into_for_open_file_location() {
