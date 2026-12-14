@@ -533,7 +533,6 @@ pub mod folder_custom {
     pub struct FolderIcon {
         pub file: String,
         pub index: i32,
-        pub localized: bool,
     }
     pub fn expand_env(s: &str) -> String { s.to_string() }
     pub fn folder_icon(_dir: &Path) -> Option<(String, i32)> { None }

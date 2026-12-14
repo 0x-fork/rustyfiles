@@ -1046,7 +1046,9 @@ fn folder_icon_is_real(info: &rf_win::folder_custom::FolderIcon, folder: &Path) 
         return false;
     }
     let is_sys_dll = matches!(file_name.as_str(), "imageres.dll" | "shell32.dll" | "windows.storage.dll");
-    if is_sys_dll && (info.localized || is_windows_default_folder_resource(&file_name, info.index)) {
+    // Issue 2601: a known folder keeps its LocalizedResourceName after the user picks another
+    // shell icon. Only the stock resource itself marks the icon as the Windows default.
+    if is_sys_dll && is_windows_default_folder_resource(&file_name, info.index) {
         return false;
     }
     let resolved = if raw.is_relative() {
@@ -1218,6 +1220,14 @@ mod tests {
         .unwrap();
         refresh_folder_icons();
         assert!(!folder_keeps_shell_icon(&root, &e()), "localized Music folder yields to the pack");
+        // Issue 2601: the localized name stays when a known folder gets a chosen shell icon.
+        std::fs::write(
+            folder.join("desktop.ini"),
+            "[.ShellClassInfo]\nLocalizedResourceName=@%SystemRoot%\\system32\\shell32.dll,-21790\nIconResource=%SystemRoot%\\System32\\shell32.dll,127\n",
+        )
+        .unwrap();
+        refresh_folder_icons();
+        assert!(folder_keeps_shell_icon(&root, &e()), "a chosen shell icon on a localized folder beats the pack");
         std::fs::write(folder.join("desktop.ini"), "[.ShellClassInfo]\nIconResource=C:\\Program Files\\Microsoft OneDrive\\OneDrive.exe,7\n").unwrap();
         refresh_folder_icons();
         assert!(!folder_keeps_shell_icon(&root, &e()), "OneDrive sync stamp yields to the pack");
@@ -1274,8 +1284,8 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let icon = root.join("my.ico");
         std::fs::write(&icon, b"ico").unwrap();
-        assert!(folder_icon_is_real(&FolderIcon { file: icon.to_string_lossy().into_owned(), index: 0, localized: false }, &root));
-        assert!(!folder_icon_is_real(&FolderIcon { file: "C:\\Windows\\System32\\imageres.dll".into(), index: -112, localized: false }, &root));
+        assert!(folder_icon_is_real(&FolderIcon { file: icon.to_string_lossy().into_owned(), index: 0 }, &root));
+        assert!(!folder_icon_is_real(&FolderIcon { file: "C:\\Windows\\System32\\imageres.dll".into(), index: -112 }, &root));
         std::fs::remove_dir_all(root).ok();
     }
 
