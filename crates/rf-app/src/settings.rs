@@ -1531,6 +1531,8 @@ pub struct Settings {
     pub space_quicklook: bool,
     /// Empty uses automatic QuickLook detection; otherwise start this executable.
     pub quicklook_path: String,
+    /// Space hands the file to Seer (1218.io) instead of DirectLook (`seer`).
+    pub space_seer: bool,
     /// A double click (or Enter) on a picture shows it in DirectLook instead of handing it to the system's photo viewer, so a
     /// folder of pictures can be flipped through with the preview's arrows.
     pub look_pictures_open: bool,
@@ -2171,6 +2173,7 @@ impl Default for Settings {
             show_flatten: false,
             space_quicklook: false,
             quicklook_path: String::new(),
+            space_seer: false,
             look_pictures_open: false,
             directlook_enabled: true,
             quick_search: true,

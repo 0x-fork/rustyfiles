@@ -110,6 +110,7 @@ mod quick_jump;
 mod quick_search;
 mod quicklook;
 mod run_mode;
+mod seer;
 mod run_names;
 mod settings_rows;
 mod search_kinds;
