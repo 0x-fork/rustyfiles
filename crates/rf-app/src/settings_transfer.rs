@@ -134,6 +134,7 @@ pub fn apply_import(text: String, dialogs: Option<bool>, take_programs: bool, cx
             s.search_history = old.search_history.clone();
             s.dialog_folders = old.dialog_folders.clone();
             s.dock_weather_city = old.dock_weather_city.clone();
+            s.dock_calendar_url = old.dock_calendar_url.clone();
             s.ferry_name = old.ferry_name.clone();
             s.ferry_inbox = old.ferry_inbox.clone();
             s.recent_cleared_ms = old.recent_cleared_ms;
@@ -173,6 +174,16 @@ mod tests {
         assert!(!back.contains("theirs"));
         assert_eq!(from_portable("%USERPROFILE%x", r"C:\Users\Me"), "%USERPROFILE%x", "only as a whole path part");
         assert_eq!(from_portable(r"%USERPROFILE%\Docs", r"C:\Users\Me"), r"C:\Users\Me\Docs");
+    }
+
+    #[test]
+    fn every_private_setting_is_kept_from_this_pc_on_import() {
+        // a key left out of the file arrives as its default: without this line the import emptied it (the calendar feed did)
+        let src = include_str!("settings_transfer.rs");
+        for k in PRIVATE_KEYS {
+            let kept = [format!("s.{k} = old.{k}.clone();"), format!("s.{k} = old.{k};")];
+            assert!(kept.iter().any(|l| src.contains(l.as_str())), "{k} is not kept from this PC on import");
+        }
     }
 
     #[test]
