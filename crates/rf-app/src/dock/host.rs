@@ -2004,15 +2004,28 @@ fn autohide_step(cx: &mut App) -> bool {
             let unit = host.scale_size_of(d).map_or(1.0, |(s, z)| rf_win::dock::size::unit(s, z));
             let side_unit = host.scale_side_size_of(d).map_or(unit, |(s, z)| rf_win::dock::size::unit(s, z));
             let rect = host.area_of(d).map_or(d.monitor.rect, |(m, _)| m.rect);
-            // (where the islands stand when they are up: a window there covers the dock)
-            let covered = !for_windows || d.geo.as_ref().is_none_or(|g| rf_win::dock::covered::window_over(&[g.islands.left, g.islands.middle, g.islands.right]));
+            // (where the islands' glass stands when they are up: a window there covers the dock.
+            // Only the glass counts, not the whole placement window: the halo margin around the glass
+            // is transparent and lets the pointer through, so a window merely touching it must not hide the dock.
+            // A dock without geometry counts as not covered: it must not tuck itself, let alone all docks.)
+            let covered = !for_windows
+                || d.geo.as_ref().is_some_and(|g| {
+                    rf_win::dock::covered::window_over(&[g.islands.left, g.islands.middle, g.islands.right])
+                });
             (d.id, rect, band_thickness_for(unit, side_unit, host.prefs.position == DockEdge::Right, false), covered)
         })
         .collect();
+    // Auto-hide is one setting for every dock: a window covering the dock on
+    // any monitor tucks all of them in the same step, so the secondary dock
+    // does not linger up just because its own screen has no covering window.
+    // (A dock still untucks on its own edge, a kept panel, or when nothing
+    // covers any dock any more — the decision's `!covered` branch.)
+    let any_covered = looks.iter().any(|(_, _, _, covered)| *covered);
     let now = Instant::now();
     let mut changed = Vec::new();
     let Some(h) = host_mut(cx) else { return false };
-    for (id, r, band, covered) in looks {
+    for (id, r, band, _covered) in looks {
+        let covered = any_covered;
         let Some(d) = h.docks.iter_mut().find(|d| d.id == id) else { continue };
         let edge = h.prefs.position;
         let r = layout::edge_axes(r, edge);
