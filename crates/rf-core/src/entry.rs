@@ -127,7 +127,15 @@ impl Filter {
         if !self.query.is_empty() {
             let by_ext = crate::namefilter::has_ext_word(&self.query).then(|| crate::namefilter::parse(&self.query));
             let text = by_ext.as_ref().map_or(self.query.as_str(), |f| f.name.as_str());
-            let found = |name: &str| text.is_empty() || if text.contains(['*', '?']) { matches_patterns(text, name) } else { contains_ignore_case(name, text) };
+            let regex = regex_query(text);
+            let found = |name: &str| {
+                text.is_empty()
+                    || match &regex {
+                        Some(re) => re.is_match(name),
+                        None if text.contains(['*', '?']) => matches_patterns(text, name),
+                        None => contains_ignore_case(name, text),
+                    }
+            };
             if by_ext.as_ref().is_some_and(|f| !f.ext_ok(&e.name)) || (!found(&e.name) && !e.label.as_deref().is_some_and(found)) {
                 return false;
             }
@@ -221,6 +229,39 @@ pub fn typeahead_row(names: &[impl AsRef<str>], typed: &str, from: usize) -> Opt
     }
     let start = from % n;
     (0..n).map(|k| (start + k) % n).find(|&i| fold_case(names[i].as_ref()).starts_with(&needle))
+}
+
+/// The regular expression of a filter text written as `re:<pattern>` (the prefix in any case),
+/// for the filter of an open folder (issue 1788: it knew only a substring and the `*` / `?`
+/// patterns). `None` for any other text, for an empty pattern and for one that does not compile:
+/// the text is then read as it always was, so a half-typed expression still filters something
+/// instead of hiding every name.
+///
+/// The expression is matched against the shown name without case, like the rest of the filter
+/// (and Windows' own search box).
+fn regex_query(text: &str) -> Option<regex::Regex> {
+    let pattern = text.get(..3).filter(|p| p.eq_ignore_ascii_case("re:")).map(|_| text[3..].trim_start())?;
+    if pattern.is_empty() {
+        return None;
+    }
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    thread_local! {
+        // (one entry per expression used on this thread: a folder filter uses one, and the cap keeps
+        // a long session that tries many expressions from growing without bound)
+        static COMPILED: RefCell<HashMap<String, Option<regex::Regex>>> = RefCell::new(HashMap::new());
+    }
+    COMPILED.with(|c| {
+        let mut c = c.borrow_mut();
+        if let Some(re) = c.get(pattern) {
+            return re.clone();
+        }
+        let re = regex::RegexBuilder::new(pattern).case_insensitive(true).build().ok();
+        if c.len() < 64 {
+            c.insert(pattern.to_string(), re.clone());
+        }
+        re
+    })
 }
 
 #[cfg(test)]
@@ -341,6 +382,39 @@ mod tests {
         assert!(f.accepts(&txt) && !f.accepts(&pdf));
         let f = Filter { query: "rapor ext:txt".into(), ..Default::default() };
         assert!(!f.accepts(&txt) && !f.accepts(&pdf));
+    }
+}
+
+#[cfg(test)]
+mod regex_filter_tests {
+    use super::*;
+
+    fn file(name: &str) -> Entry {
+        Entry::new(name, EntryKind::File, 0, 0, 0, 0)
+    }
+
+    /// Issue 1788: `re:` in the filter is a regular expression, not text to find in the name.
+    #[test]
+    fn a_regex_after_re_is_matched_as_one() {
+        let f = Filter { query: r"re:^rapor-\d+\.pdf$".into(), ..Default::default() };
+        assert!(f.accepts(&file("rapor-12.pdf")));
+        assert!(!f.accepts(&file("xrapor-12.pdf")), "the ^ is an anchor, not a character to find");
+        assert!(!f.accepts(&file("rapor-x.pdf")));
+        // the prefix is read in any case, and the expression ignores case like the rest of the filter
+        assert!(Filter { query: "RE:^readme".into(), ..Default::default() }.accepts(&file("README.md")));
+        // the words beside it still work: an extension asked for, with a regex for the name
+        let g = Filter { query: "re:^a ext:pdf".into(), ..Default::default() };
+        assert!(g.accepts(&file("a.pdf")) && !g.accepts(&file("a.txt")) && !g.accepts(&file("b.pdf")));
+    }
+
+    #[test]
+    fn an_empty_or_broken_expression_stays_plain_text() {
+        // it does not compile: the text is looked for as it is, so what was typed is still seen
+        assert!(Filter { query: "re:[".into(), ..Default::default() }.accepts(&file("re:[ notes.txt")));
+        // an empty pattern is no regex either: "re:" is text like any other
+        assert!(Filter { query: "re:".into(), ..Default::default() }.accepts(&file("re: notes.txt")));
+        // a query without the prefix is filtered as it always was
+        assert!(Filter { query: "notes".into(), ..Default::default() }.accepts(&file("my notes.txt")));
     }
 }
 
