@@ -296,6 +296,8 @@ fn terminal_dir_args(program: &str, dir: &str, wt_ps: bool) -> Vec<String> {
         "wt.exe" | "windowsterminal.exe" => wt_start_args(dir, wt_ps),
         "wezterm.exe" | "wezterm-gui.exe" => vec!["start".into(), "--cwd".into(), dir.into()],
         "alacritty.exe" => vec!["--working-directory".into(), dir.into()],
+        // Rex ignores the folder it is started in and takes it as its argument (issue 2056)
+        "rexapp.exe" => vec![dir.into()],
         "powershell.exe" => ps_start_args(dir),
         "pwsh.exe" => vec!["-NoExit".into()],
         _ => Vec::new(),
@@ -900,6 +902,7 @@ mod terminal_tests {
         assert_eq!(terminal_dir_args("cmder.exe", r"C:\work", false), ["/START", r"C:\work"]);
         assert_eq!(terminal_dir_args("conemu64.exe", r"C:\work", false), ["-Dir", r"C:\work"]);
         assert_eq!(terminal_dir_args("wt.exe", r"C:\work", false), ["-d", r"C:\work"]);
+        assert_eq!(terminal_dir_args("rexapp.exe", r"C:\work", false), [r"C:\work"]);
         assert!(terminal_dir_args("cmd.exe", r"C:\work", false).is_empty());
     }
 
