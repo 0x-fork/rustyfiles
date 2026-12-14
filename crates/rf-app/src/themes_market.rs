@@ -30,6 +30,9 @@ pub struct ThemeInfo {
     /// "rustyfiles" or "community" (missing: rustyfiles).
     #[serde(default)]
     pub by: Option<String>,
+    /// "dark" or "light": the side the theme leads with, for the store's Dark / Light filter (missing: both).
+    #[serde(default)]
+    pub appearance: Option<String>,
     pub version: String,
     #[serde(default)]
     pub description: String,
@@ -152,14 +155,30 @@ mod tests {
         assert!(!list.themes.is_empty());
         for t in &list.themes {
             assert!(valid_id(&t.id), "{}", t.id);
-            assert_eq!(t.maker(), Maker::Rustyfiles, "{}: ours are marked so", t.id);
-            assert_eq!(t.file.url, format!("https://raw.githubusercontent.com/gelenmedya/rustyfiles/main/themes/{}/theme.toml", t.id));
-            let bytes = std::fs::read(repo_root().join("themes").join(&t.id).join("theme.toml")).unwrap_or_else(|e| panic!("{}: {e}", t.id));
+            // (ours sit in themes\<id>, the community's converted ones in themes\zed\<id>)
+            let rel = if t.maker() == Maker::Community { format!("zed/{}", t.id) } else { t.id.clone() };
+            assert_eq!(t.file.url, format!("https://raw.githubusercontent.com/gelenmedya/rustyfiles/main/themes/{rel}/theme.toml"));
+            assert!(t.appearance.as_deref().is_none_or(|a| a == "dark" || a == "light"), "{}: appearance", t.id);
+            let bytes = std::fs::read(repo_root().join("themes").join(&rel).join("theme.toml")).unwrap_or_else(|e| panic!("{}: {e}", t.id));
             assert_eq!(sha_of(&bytes), t.file.sha256, "{}: the list's SHA-256 is not the file's", t.id);
             let (dark, light) = crate::themes::parse_colors(&crate::themes::toml_text(&bytes).unwrap()).unwrap();
             assert!(!dark.is_empty() && !light.is_empty(), "{}: both tables", t.id);
             assert!((2..=3).contains(&t.colors.len()), "{}: the preview strip", t.id);
             assert!(t.colors.iter().all(|c| crate::themes::parse_hex(c).is_some()), "{}", t.id);
+        }
+    }
+
+    /// A community theme is somebody else's work: its licence travels with it (a LICENSE next to its theme.toml), with where it came
+    /// from, and the list names its author.
+    #[test]
+    fn every_community_theme_has_its_licence_and_source_next_to_it() {
+        let list: ThemeList = serde_json::from_slice(&std::fs::read(repo_root().join("themes.json")).unwrap()).unwrap();
+        for t in list.themes.iter().filter(|t| t.maker() == Maker::Community) {
+            let dir = repo_root().join("themes").join("zed").join(&t.id);
+            let lic = std::fs::read_to_string(dir.join("LICENSE")).unwrap_or_else(|e| panic!("{}: no LICENSE: {e}", t.id));
+            assert!(lic.to_lowercase().contains("permission is hereby granted"), "{}: LICENSE is not the MIT text", t.id);
+            assert!(dir.join("SOURCE.txt").is_file(), "{}: no SOURCE.txt", t.id);
+            assert!(t.author.as_deref().is_some_and(|a| !a.trim().is_empty()), "{}: no author", t.id);
         }
     }
 
@@ -175,6 +194,7 @@ mod tests {
             name: "Demo".into(),
             author: None,
             by: None,
+            appearance: None,
             version: "1".into(),
             description: String::new(),
             colors: vec![],

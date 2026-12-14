@@ -1184,6 +1184,10 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
     PAGE_SCROLL.with(|h| *h.borrow_mut() = Some(scroll.clone()));
     // (the page is built while its tab's view is drawn: that view)
     DESC_OWNER.with(|o| o.set(Some(window.current_view())));
+    if page == Some(Page::Addons) {
+        // (the store's theme search is an input, which needs the window)
+        crate::addons_page::ensure_search(window, cx);
+    }
     let s = cx.global::<Settings>().clone();
     let search = match ui(cx).search.clone() {
         Some(e) => e,

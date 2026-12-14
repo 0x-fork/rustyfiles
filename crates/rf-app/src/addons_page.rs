@@ -16,6 +16,8 @@ use gpui_kit::assets::IconName as L;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::*;
 
+use gpui_kit::component::input::InputState;
+
 use crate::addons::{self, AddonInfo, Manifest};
 use crate::themes_market::{self, ThemeInfo, ThemeList};
 use crate::settings_view::{button, card};
@@ -39,6 +41,55 @@ struct State {
     /// The themes of the store (`themes.json`), read when the page is first shown.
     themes: Option<Result<ThemeList, String>>,
     themes_loading: bool,
+    /// The search box over the themes (made by [`ensure_search`]: an input needs a window) and what it was last read as.
+    theme_search: Option<Entity<InputState>>,
+    theme_query: String,
+    theme_filter: ThemeFilter,
+    /// How many of the matches are on the page (a store of hundreds of themes shows [`THEMES_AT_FIRST`], then more on a click).
+    theme_shown: usize,
+    /// Each theme's name and author, folded, in the list's order: what the search looks in (made once when the list arrives).
+    theme_hay: Vec<String>,
+}
+
+/// Matches shown before "Show more", and what each click adds.
+const THEMES_AT_FIRST: usize = 12;
+
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+enum ThemeFilter {
+    #[default]
+    All,
+    Dark,
+    Light,
+}
+
+impl ThemeFilter {
+    /// A theme without a stated appearance is both.
+    fn admits(self, appearance: Option<&str>) -> bool {
+        match (self, appearance.map(str::trim)) {
+            (ThemeFilter::All, _) | (_, None) | (_, Some("")) => true,
+            (ThemeFilter::Dark, Some(a)) => a.eq_ignore_ascii_case("dark"),
+            (ThemeFilter::Light, Some(a)) => a.eq_ignore_ascii_case("light"),
+        }
+    }
+}
+
+/// The indexes (into the list) of the themes that match the typed words (every word in the name or the author) and the filter.
+fn matching_themes(list: &[ThemeInfo], hay: &[String], query: &str, filter: ThemeFilter) -> Vec<usize> {
+    let words: Vec<String> = query.split_whitespace().map(rf_core::entry::fold_case).collect();
+    (0..list.len())
+        .filter(|&i| filter.admits(list[i].appearance.as_deref()) && hay.get(i).is_some_and(|h| words.iter().all(|w| h.contains(w.as_str()))))
+        .collect()
+}
+
+/// The search box of the themes, made on first need (called by the settings page, which has the window).
+pub fn ensure_search(window: &mut Window, cx: &mut App) {
+    if state(cx).theme_search.is_some() {
+        return;
+    }
+    let e = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Tema ara")));
+    // typing redraws the page (the box is not part of a view of its own)
+    cx.observe(&e, |_, cx| cx.refresh_windows()).detach();
+    state(cx).theme_search = Some(e);
 }
 
 impl Global for State {}
@@ -735,7 +786,7 @@ fn theme_card(info: &ThemeInfo, p: &Palette, cx: &mut App) -> AnyElement {
             if n == 0 { div().h_full().flex_shrink_0().w(relative(0.5)).bg(c) } else { div().h_full().flex_1().bg(c) }
         }));
 
-    let mut pills = h_flex().gap_1p5().flex_wrap().items_center().child(maker_badge(p, info.maker(), info.author.as_deref()));
+    let mut pills = h_flex().gap_1p5().flex_wrap().items_center().child(maker_badge(p, info.maker(), short_author(info.author.as_deref()).as_deref()));
     if applied {
         pills = pills.child(pill(p, Some(L::Check), t!("Uygulanıyor"), true));
     } else if have {
@@ -775,6 +826,12 @@ fn theme_card(info: &ThemeInfo, p: &Palette, cx: &mut App) -> AnyElement {
         .into_any_element()
 }
 
+/// A long author line ("A, B, C") would push the card's badge past its edge: at most 26 characters, with "…".
+fn short_author(a: Option<&str>) -> Option<String> {
+    let a = a?.trim();
+    Some(if a.chars().count() > 26 { format!("{}…", a.chars().take(25).collect::<String>().trim_end()) } else { a.to_string() })
+}
+
 /// The key of a theme in the page's state (what is busy, what went wrong); an add-on's id never has a colon.
 fn theme_key(id: &str) -> String {
     format!("theme:{id}")
@@ -791,6 +848,10 @@ fn load_themes(cx: &mut App) {
         cx.update(|cx| {
             let st = cx.global_mut::<State>();
             st.themes_loading = false;
+            st.theme_hay = match &got {
+                Ok(l) => l.themes.iter().map(|t| rf_core::entry::fold_case(&format!("{} {}", t.name, t.author.as_deref().unwrap_or("")))).collect(),
+                Err(_) => Vec::new(),
+            };
             st.themes = Some(got);
             cx.refresh_windows();
         });
@@ -858,6 +919,64 @@ fn remove_theme(id: String, cx: &mut App) {
     .detach();
 }
 
+/// The search box and the Dark / Light / All choice over the store's themes.
+fn theme_toolbar(p: &Palette, search: Option<&Entity<InputState>>, filter: ThemeFilter) -> AnyElement {
+    let chip = |id: &'static str, label: &str, me: ThemeFilter| {
+        let on = filter == me;
+        div()
+            .id(id)
+            .h(px(28.))
+            .px_3()
+            .flex()
+            .items_center()
+            .rounded_full()
+            .border_1()
+            .border_color(if on { p.accent.opacity(0.0) } else { p.border })
+            .bg(if on { p.accent.opacity(0.14) } else { p.hover })
+            .text_xs()
+            .text_color(if on { p.accent } else { p.text_secondary })
+            .font_weight(if on { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+            .cursor_pointer()
+            .tab_index(0)
+            .hover(move |s| s.bg(if on { p.accent.opacity(0.2) } else { p.pressed }))
+            .child(label.to_string())
+            .on_click(move |_, _, cx| {
+                let st = state(cx);
+                st.theme_filter = me;
+                st.theme_shown = THEMES_AT_FIRST;
+                cx.refresh_windows();
+            })
+    };
+    h_flex()
+        .w_full()
+        .flex_wrap()
+        .gap_3()
+        .items_center()
+        .children(search.map(|e| {
+            h_flex()
+                .h(px(32.))
+                .w(px(280.))
+                .max_w_full()
+                .px_2()
+                .gap_1()
+                .items_center()
+                .rounded(crate::theme::RADIUS_SM)
+                .bg(p.hover)
+                .border_1()
+                .border_color(p.border)
+                .child(Icon::new(L::Search).size(px(14.)).flex_shrink_0().text_color(p.text_secondary))
+                .child(crate::text_menu::input(e).appearance(false).cleanable(true))
+        }))
+        .child(
+            h_flex()
+                .gap_1p5()
+                .child(chip("themes-all", t!("Tümü"), ThemeFilter::All))
+                .child(chip("themes-dark", t!("Koyu"), ThemeFilter::Dark))
+                .child(chip("themes-light", t!("Aydınlık"), ThemeFilter::Light)),
+        )
+        .into_any_element()
+}
+
 /// The Themes part of the page.
 fn themes_section(p: &Palette, cols: usize, cx: &mut App) -> Vec<AnyElement> {
     if state(cx).themes.is_none() {
@@ -884,12 +1003,53 @@ fn themes_section(p: &Palette, cols: usize, cx: &mut App) -> Vec<AnyElement> {
             ));
         }
         Some(Ok(list)) => {
-            out.push(heading(p, t!("Temalar"), (!list.themes.is_empty()).then(|| list.themes.len().to_string())));
+            let total = list.themes.len();
+            let search = state(cx).theme_search.clone();
+            let query = search.as_ref().map(|e| e.read(cx).value().trim().to_string()).unwrap_or_default();
+            let (filter, shown) = {
+                let st = state(cx);
+                // (a new search starts at the first cards again)
+                if query != st.theme_query {
+                    st.theme_query = query.clone();
+                    st.theme_shown = THEMES_AT_FIRST;
+                }
+                (st.theme_filter, st.theme_shown.max(THEMES_AT_FIRST))
+            };
+            let hits = matching_themes(&list.themes, &state(cx).theme_hay, &query, filter);
+            let note = match total {
+                0 => None,
+                n if hits.len() == n => Some(n.to_string()),
+                n => Some(format!("{} / {n}", hits.len())),
+            };
+            out.push(heading(p, t!("Temalar"), note));
             if list.themes.is_empty() {
                 out.push(notice(p, L::Palette, t!("Şu an kurulabilecek bir tema yok."), Some(t!("Kendi temanızı Ayarlar › Görünüm › Tema klasörü'nden de kullanabilirsiniz.")), None));
             } else {
-                let cards: Vec<AnyElement> = list.themes.iter().map(|t| theme_card(t, p, cx)).collect();
-                out.push(grid(cards, cols));
+                out.push(theme_toolbar(p, search.as_ref(), filter));
+                if hits.is_empty() {
+                    out.push(notice(p, L::SearchX, t!("Eşleşen tema yok"), Some(t!("Başka bir ad ya da yapımcı yazın, ya da süzgeci Tümü yapın.")), None));
+                } else {
+                    let cards: Vec<AnyElement> = hits.iter().take(shown).map(|&i| theme_card(&list.themes[i], p, cx)).collect();
+                    out.push(grid(cards, cols));
+                    if hits.len() > shown {
+                        let more = hits.len() - shown;
+                        out.push(
+                            h_flex()
+                                .w_full()
+                                .justify_center()
+                                .items_center()
+                                .gap_3()
+                                .pt_1()
+                                .child(action("themes-more", p, t!("Daha fazla göster"), false, |_, cx| {
+                                    let st = state(cx);
+                                    st.theme_shown = st.theme_shown.max(THEMES_AT_FIRST) + THEMES_AT_FIRST;
+                                    cx.refresh_windows();
+                                }))
+                                .child(div().text_xs().text_color(p.text_secondary).child(format!("{shown} / {}", shown + more)))
+                                .into_any_element(),
+                        );
+                    }
+                }
             }
         }
     }
@@ -969,8 +1129,27 @@ pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
 
 #[cfg(test)]
 mod tests {
-    use super::downloading;
+    use super::{ThemeFilter, ThemeInfo, downloading, matching_themes};
     use serde_json::json;
+
+    fn theme(name: &str, author: &str, appearance: Option<&str>) -> ThemeInfo {
+        serde_json::from_value(json!({"id": name, "name": name, "author": author, "version": "1", "appearance": appearance,
+                                       "file": {"url": "u", "sha256": "s"}}))
+        .unwrap()
+    }
+
+    /// The store's search looks in name and author (every word, any case), the filter in the appearance; a theme that states none
+    /// shows under both.
+    #[test]
+    fn the_theme_search_and_filter_pick_the_right_cards() {
+        let list = vec![theme("Nord Ice", "Ann Lee", Some("dark")), theme("Paper", "Bo", Some("light")), theme("Plain", "Cy", None)];
+        let hay: Vec<String> = list.iter().map(|t| rf_core::entry::fold_case(&format!("{} {}", t.name, t.author.as_deref().unwrap_or("")))).collect();
+        assert_eq!(matching_themes(&list, &hay, "", ThemeFilter::All), vec![0, 1, 2]);
+        assert_eq!(matching_themes(&list, &hay, "", ThemeFilter::Dark), vec![0, 2]);
+        assert_eq!(matching_themes(&list, &hay, "", ThemeFilter::Light), vec![1, 2]);
+        assert_eq!(matching_themes(&list, &hay, "NORD lee", ThemeFilter::All), vec![0]);
+        assert!(matching_themes(&list, &hay, "nord", ThemeFilter::Light).is_empty());
+    }
 
     /// An automatic update waits while something downloads, not while a finished torrent seeds.
     #[test]
