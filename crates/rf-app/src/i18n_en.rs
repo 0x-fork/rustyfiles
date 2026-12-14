@@ -2749,6 +2749,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Seed ediliyor", "Seeding"),
     ("oran", "share ratio"),
     ("gönderildi", "uploaded"),
+    ("Paylaşımı durdur", "Stop sharing"),
     ("Çift bölmede her bölmenin yolu", "Each pane's path in dual pane"),
     ("Her bölmenin üstünde kendi klasörünün yolu durur; adres çubuğu yalnızca etkin bölmeninkini gösterir", "Each pane shows its own folder's path above it; the address bar shows only the active pane's"),
     ("Çift bölmede sekmede iki bölmenin klasörü", "Dual pane: both panes' folders on the tab"),
