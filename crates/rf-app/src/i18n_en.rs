@@ -3286,4 +3286,6 @@ pub const EN: &[(&str, &str)] = &[
     ("Preview pane behavior on narrow or vertical monitors: Close, Float over list, or Normal (always open)", "Preview pane behavior on narrow or vertical monitors: Close, Float over list, or Normal (always open)"),
     ("Float", "Float"),
     ("Normal (always open)", "Normal (always open)"),
+    ("Dock saydamlığı", "Dock opacity"),
+    ("Dock adalarının yoğunluğunu ayarlar (%0 tamamen şeffaf, %100 tam yoğun). Değiştirilmedikçe cam ve düz arka plan varsayılan görünümünü korur.", "Adjusts how opaque the Dock islands are (0% fully clear, 100% dense). Unless changed, both glass and solid background keep their default appearance."),
 ];
