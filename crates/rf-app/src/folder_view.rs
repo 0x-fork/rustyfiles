@@ -9928,7 +9928,8 @@ impl FolderView {
                                         }
                                     }));
                                 }
-                            });
+                            })
+                            .detach();
                         })
                     })
                     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
