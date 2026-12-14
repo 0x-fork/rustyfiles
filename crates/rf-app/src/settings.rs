@@ -1013,6 +1013,10 @@ pub struct Settings {
     /// running in the background"): the next window opens instantly. On for a new install since 2026-12-10 (a folder opened from
     /// scratch took several times as long, and the speed tests people ran showed that start); a settings file keeps its own value.
     pub run_in_background: bool,
+    /// Keep running in the background without showing an icon in the notification area (issue 2504). Off by default so existing
+    /// behaviour stays unchanged.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hide_tray_icon: bool,
     /// Status bar: listing time and the GPU/CPU renderer badge (developer info).
     pub show_perf_info: bool,
     /// A notification when a long operation finishes while rustyfiles is not in front.
@@ -1959,6 +1963,7 @@ impl Default for Settings {
             open_rules: Vec::new(),
             open_packaged_alone: false,
             run_in_background: true,
+            hide_tray_icon: false,
             show_perf_info: false,
             notify_long_ops: true,
             sound_long_ops: false,
@@ -2851,7 +2856,7 @@ impl Settings {
         rf_win::drives::set_hidden(rf_win::drives::mask_of_letters(&self.hidden_drives));
         // (a text that is no colour is no colour: Windows' accent)
         rf_win::accent::set_override(rf_win::accent::parse_hex(&self.accent_color));
-        crate::background::sync_tray(self.run_in_background);
+        crate::background::sync_tray(self.run_in_background, self.hide_tray_icon);
         crate::background::sync_explorer_catch(self.catch_explorer_windows);
         crate::cursor_blur::sync(self);
         crate::themes::set(&self.theme_folder);
@@ -3054,8 +3059,10 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) {
     let explorer_theme_before = old.windows_file_explorer_theme;
     cx.update_global::<Settings, _>(|s, _| f(s));
     let s = cx.global::<Settings>().clone();
-    // (DirectLook reads both from the file: the explorer theme, and background mode for whether it shows its own tray icon)
-    let directlook_reload = s.windows_file_explorer_theme != explorer_theme_before || s.run_in_background != old.run_in_background;
+    // (DirectLook reads both from the file: the explorer theme, and background/tray settings for whether it shows its own tray icon)
+    let directlook_reload = s.windows_file_explorer_theme != explorer_theme_before
+        || s.run_in_background != old.run_in_background
+        || s.hide_tray_icon != old.hide_tray_icon;
     // the dialog DLL reads its per-app list from a file of its own (issue 371)
     if s.dialog_windows_apps != old.dialog_windows_apps {
         crate::picker::mirror_windows_apps(s.dialog_windows_apps.clone());
@@ -3301,6 +3308,25 @@ mod tests {
             assert!(back.sidebar_extra_compact);
             assert_eq!(back.sidebar_compact, old_compact);
         }
+    }
+
+    #[test]
+    fn hide_tray_icon_defaults_off_and_persists_across_roundtrip() {
+        let def = Settings::default();
+        assert!(!def.hide_tray_icon);
+        assert!(def.run_in_background);
+        let default_toml = toml::to_string_pretty(&def).unwrap();
+        assert!(!default_toml.contains("hide_tray_icon"), "default settings must not gain hide_tray_icon key");
+
+        let hidden = Settings { hide_tray_icon: true, ..def };
+        let text = toml::to_string_pretty(&hidden).unwrap();
+        assert!(text.contains("hide_tray_icon = true"), "{text}");
+        let back = Settings::parse_migrated(&text).unwrap();
+        assert!(back.hide_tray_icon);
+        assert!(back.run_in_background);
+
+        let explicit_off = Settings::parse_migrated("hide_tray_icon = false\n").unwrap();
+        assert!(!explicit_off.hide_tray_icon);
     }
 
     #[test]

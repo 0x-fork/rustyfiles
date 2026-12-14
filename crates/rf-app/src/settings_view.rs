@@ -5687,6 +5687,14 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             Some(t!("Bildirim alanında bir simge kalır; yeni pencere anında açılır")),
             sw("background", p, s.run_in_background, |s, v| s.run_in_background = v),
         ),
+        // Separate switch so background mode can keep running without showing a tray icon (issue 2504).
+        card(
+            p,
+            L::EyeOff,
+            t!("Hide system tray icon"),
+            Some(t!("Keep running in the background without showing an icon in the notification area")),
+            sw("hide-tray-icon", p, s.hide_tray_icon, |s, v| s.hide_tray_icon = v),
+        ),
     ]);
     part_at(out.len(), Sub::GeneralOps);
     out.extend(vec![
