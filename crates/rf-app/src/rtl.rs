@@ -18,6 +18,15 @@ pub fn display_text(text: &str) -> String {
     }
 }
 
+/// The drive card capacity line with its free word between the two sizes. The line opens with the free size and its Latin unit is the first strong character. A plain line is then laid out left to right and the Arabic free word pulls the number and unit pairs apart. Each pair keeps its own left to right isolate here. The whole line takes a right to left isolate when the free word needs one so it reads in Arabic order. (issue 2588)
+pub fn capacity_line(free: &str, free_word: &str, total: &str) -> String {
+    if has_rtl(free_word) {
+        format!("\u{2067}\u{2066}{free}\u{2069} {free_word} / \u{2066}{total}\u{2069}\u{2069}")
+    } else {
+        format!("{free} {free_word} / {total}")
+    }
+}
+
 pub fn handle_key_down<T: 'static>(
     state: &Entity<InputState>,
     ev: &KeyDownEvent,
@@ -397,6 +406,12 @@ mod tests {
         assert_eq!(display_text("\u{2067}سلام\u{2069}"), "\u{2067}سلام\u{2069}");
         assert_eq!(display_text("Folder سلام"), "Folder سلام");
         assert_eq!(display_text("123 سلام"), "\u{2067}123 سلام\u{2069}");
+    }
+
+    #[test]
+    fn a_capacity_line_keeps_each_size_with_its_unit_in_arabic() {
+        assert_eq!(capacity_line("120 GB", "فارغ", "1.00 TB"), "\u{2067}\u{2066}120 GB\u{2069} فارغ / \u{2066}1.00 TB\u{2069}\u{2069}");
+        assert_eq!(capacity_line("120 GB", "free", "1.00 TB"), "120 GB free / 1.00 TB");
     }
 
     #[test]
