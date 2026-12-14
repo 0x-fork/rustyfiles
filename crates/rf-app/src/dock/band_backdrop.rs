@@ -42,6 +42,8 @@ pub(super) struct MonInput {
     pub wanted: bool,
     /// A full-screen app is currently in front on this monitor (islands hide immediately, so the backdrop hides in lockstep).
     pub fullscreen: bool,
+    /// Auto hide has tucked this dock away. The bar hides with it at once and stands again when the dock comes up.
+    pub tucked: bool,
     /// Full monitor rectangle (device px) used for a one-shot full-screen check when starting a retract.
     pub monitor_rect: Rect,
     pub read_pending: bool,
@@ -383,7 +385,7 @@ pub(super) fn refresh(cx: &mut App) {
                         }
                     };
 
-                    if inp.fullscreen {
+                    if inp.fullscreen || inp.tucked {
                         hide_immediately(entry, inp);
                         continue;
                     }
@@ -770,6 +772,7 @@ mod tests {
             mon: MonId::HOME,
             wanted,
             fullscreen,
+            tucked: false,
             monitor_rect: Rect::new(0, 0, 2560, 1440),
             read_pending: false,
             style,

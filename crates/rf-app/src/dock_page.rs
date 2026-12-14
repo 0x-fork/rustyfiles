@@ -221,7 +221,7 @@ pub(crate) fn entries() -> Vec<Entry> {
             dock,
             L::PanelBottom,
             t!("Dock tarzı"),
-            Some(t!("Tek çubukta üç ada, ekranın tüm genişliğinde tek bir çubukta birleşir: yalnızca bir pencere büyütülmüşken ya da her zaman. Çubuğun görünüşü \"Büyütülmüş pencerede dock arka planı\" seçiminden gelir. Tek çubuk seçilince \"Pencereler dock'un altına girmesin\" açılır ve dock'un otomatik gizlenmesi kapanır: çubuk ikisini de ister. Tam ekranda gizlenir.")),
+            Some(t!("Tek çubukta üç ada, ekranın tüm genişliğinde tek bir çubukta birleşir: yalnızca bir pencere büyütülmüşken ya da her zaman. Çubuğun görünüşü \"Büyütülmüş pencerede dock arka planı\" seçiminden gelir. Tek çubuk seçilince \"Pencereler dock'un altına girmesin\" açılır. Otomatik gizleme açıkken çubuk dock ile birlikte gizlenir. Tam ekranda da gizlenir.")),
             Control::Pick(style_of, set_style, style_choices),
         ),
         e(
@@ -1181,12 +1181,10 @@ fn set_style(s: &mut Settings, v: u8) {
     }
 }
 
-/// One bar is only drawn while windows stop above the Dock and the Dock does not hide itself (`band_backdrop::wanted`). Picking it
-/// with either set the other way showed nothing at all, and nothing said why (a user on Discord, 2026-12-14, with auto-hide on: "not a
-/// single combination of the settings did anything"): the choice sets both.
+/// One bar is only drawn while windows stop above the Dock (`band_backdrop::wanted`). Picking it with that set the other way showed
+/// nothing at all and nothing said why. Auto hide may stay on. The bar stands while the Dock is up and hides with it (issue 2508).
 fn needs_for_one_bar(s: &mut Settings) {
     s.dock_reserve = true;
-    s.dock_autohide = false;
 }
 
 /// The Dock's three styles, as [`style_of`] numbers them.
@@ -1685,13 +1683,16 @@ mod tests {
         let style = all.iter().find(|e| e.field == "dock_backdrop_always").expect("the style entry");
         assert!(matches!(style.control, Control::Pick(..)), "the style is a choice, not a switch inside the backdrop's card");
         // choosing one bar while the backdrop is off gives it the merged glass, so the bar shows at once
-        let mut s = Settings::default();
+        let mut s = Settings { dock_autohide: true, ..Default::default() };
         if let Control::Pick(get, set, _) = style.control {
             assert_eq!(get(&s), 0);
             set(&mut s, 2);
             assert_eq!(get(&s), 2);
             assert!(s.dock_backdrop_always);
             assert_eq!(s.dock_maximized_backdrop, crate::settings::DockMaximizedBackdrop::MergeBar);
+            // auto hide stays as the user set it and the band is reserved for the bar
+            assert!(s.dock_autohide);
+            assert!(s.dock_reserve);
             // back to separate islands: no bar at a maximized window either (it was left on, and people saw one bar there)
             set(&mut s, 0);
             assert_eq!(get(&s), 0);

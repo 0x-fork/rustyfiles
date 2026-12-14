@@ -97,14 +97,15 @@ pub struct Spec {
     pub behind_hwnd: isize,
 }
 
-/// Pure decision: whether the backdrop should be active on a monitor right now.
+/// Pure decision: whether the backdrop should be active on a monitor right now. Auto hide alone does not stop it. The bar stands
+/// while the dock is up and goes while the dock is tucked away (issue 2508).
 /// With `always` on ("Always one bar", issue 984), `maximized` is ignored so the bar stays merged even without a maximised window
 /// while still hiding in full screen and while tucked.
 /// With `hide_maximized` on the taskbar behaviour of TranslucentTB's dynamic modes is kept on the dock's band: the islands alone are
 /// the translucent look over the desktop, and the full-width bar is there (opaque, the islands too) while a window is maximised,
 /// whatever `always` says.
-pub fn wanted(reserve: bool, autohide: bool, fullscreen: bool, tucked: bool, maximized: bool, always: bool, hide_maximized: bool) -> bool {
-    reserve && !autohide && !fullscreen && !tucked && if hide_maximized { maximized } else { always || maximized }
+pub fn wanted(reserve: bool, fullscreen: bool, tucked: bool, maximized: bool, always: bool, hide_maximized: bool) -> bool {
+    reserve && !fullscreen && !tucked && if hide_maximized { maximized } else { always || maximized }
 }
 
 /// Smooth S-curve cubic ease-in-out (`0.0..=1.0` -> `0.0..=1.0`).
@@ -865,27 +866,25 @@ mod tests {
 
     #[test]
     fn wanted_requires_reserve_visible_and_maximized() {
-        assert!(wanted(true, false, false, false, true, false, false));
-        assert!(!wanted(false, false, false, false, true, false, false));
-        assert!(!wanted(true, true, false, false, true, false, false));
-        assert!(!wanted(true, false, true, false, true, false, false));
-        assert!(!wanted(true, false, false, true, true, false, false));
-        assert!(!wanted(true, false, false, false, false, false, false));
-        // "Always one bar" (issue 984): active even without a maximised window, still gone in full screen and while tucked
-        assert!(wanted(true, false, false, false, false, true, false));
-        assert!(!wanted(false, false, false, false, false, true, false));
-        assert!(!wanted(true, true, false, false, false, true, false));
-        assert!(!wanted(true, false, true, false, false, true, false));
-        assert!(!wanted(true, false, false, true, false, true, false));
-        // "Opaque for maximised windows": the islands alone without one (whatever `always` says), the bar with one, still gone in full
-        // screen and while tucked
-        assert!(!wanted(true, false, false, false, false, false, true));
-        assert!(!wanted(true, false, false, false, false, true, true));
-        assert!(wanted(true, false, false, false, true, false, true));
-        assert!(wanted(true, false, false, false, true, true, true));
-        assert!(!wanted(false, false, false, false, true, false, true));
-        assert!(!wanted(true, false, true, false, true, true, true));
-        assert!(!wanted(true, false, false, true, true, true, true));
+        assert!(wanted(true, false, false, true, false, false));
+        assert!(!wanted(false, false, false, true, false, false));
+        assert!(!wanted(true, true, false, true, false, false));
+        assert!(!wanted(true, false, true, true, false, false));
+        assert!(!wanted(true, false, false, false, false, false));
+        // Always one bar stays merged while the dock is up with auto hide on. It goes only while tucked or in full screen.
+        assert!(wanted(true, false, false, false, true, false));
+        assert!(!wanted(false, false, false, false, true, false));
+        assert!(!wanted(true, true, false, false, true, false));
+        assert!(!wanted(true, false, true, false, true, false));
+        // The islands alone without a maximised window while that switch is on. The bar with one. Still gone in full screen and
+        // while tucked.
+        assert!(!wanted(true, false, false, false, false, true));
+        assert!(!wanted(true, false, false, false, true, true));
+        assert!(wanted(true, false, false, true, false, true));
+        assert!(wanted(true, false, false, true, true, true));
+        assert!(!wanted(false, false, false, true, false, true));
+        assert!(!wanted(true, true, false, true, true, true));
+        assert!(!wanted(true, false, true, true, true, true));
     }
 
     #[test]
