@@ -88,6 +88,12 @@ pub struct LookWindow {
     resizing_until: Option<std::time::Instant>,
 }
 
+/// Whether fitting the next file changes the window size enough to see. A frame or two of
+/// difference is the window settling on the size it was asked for, not a new size.
+fn size_changes(cur: (f32, f32), size: (f32, f32)) -> bool {
+    (cur.0 - size.0).abs() > 2.0 || (cur.1 - size.1).abs() > 2.0
+}
+
 /// Dosyanın klasöründe değişiklik oldu: yeniden yüklensin mi? Silinme ya da geri gelme her zaman
 /// (Bilgi kartına "dosya yok" ile geçilir); içerik değişikliği yalnız otomatik yeniden yükleme açıksa.
 fn should_reload(auto_reload: bool, existed: bool, exists: bool, changed: bool) -> bool {
@@ -356,6 +362,7 @@ impl LookWindow {
         // a size the user chose stays exactly as it is (re-applying it would lose the few pixels
         // between the window's reported size and its frame)
         let keep_user_size = self.user_size.is_some() && prepared.resizable;
+        let mut draw_after_resize = false;
         // Fitting the next file would resize the maximized window itself (issue 2002).
         if resize && !window.is_fullscreen() && !window.is_maximized() && !keep_user_size {
             let b = window.bounds();
@@ -381,15 +388,35 @@ impl LookWindow {
             // borrowed"); the window then grows but the content stays at the old size. A task runs
             // after the update, when the size change reaches GPUI normally.
             let (hwnd, rect, scale) = (self.hwnd, [r.x, r.y, r.w, r.h], window.scale_factor());
-            cx.spawn(async move |_, _| rf_win::look::win::set_rect(hwnd, rect, scale)).detach();
+            // The next file is drawn only once the window has its size (issue 1949: the picture
+            // was drawn at the old size and the window took the new size a frame later, so
+            // stepping through pictures of different sizes made each one jump). The frame on
+            // the screen stays until the task below has placed the window and asks for the
+            // draw. A size that does not change draws at once, as before.
+            draw_after_resize = size_changes(cur, size);
+            let gen = self.load_gen + 1;
+            cx.spawn_in(window, async move |this, cx| {
+                rf_win::look::win::set_rect(hwnd, rect, scale);
+                if draw_after_resize {
+                    // (a newer file stepped to meanwhile draws after its own resize, not this one)
+                    let _ = this.update(cx, |this, cx| {
+                        if this.load_gen == gen {
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .detach();
             self.programmatic = size;
         }
         self.title = prepared.title.into();
-        self.load(window, cx);
+        self.load(window, cx, !draw_after_resize);
     }
 
     /// Yeni dosyayı gösterir (aynı pencerede).
-    fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// `draw_now` is false while the window is being fitted to this file: the draw is asked
+    /// for by the resize task in `apply`, once the window has the new size (issue 1949).
+    fn load(&mut self, window: &mut Window, cx: &mut Context<Self>, draw_now: bool) {
         window.set_window_title(&self.title);
         self.more_open = false;
         self.load_gen += 1;
@@ -399,7 +426,9 @@ impl LookWindow {
         }
         self.last_load = Some(now);
         self.watch(window, cx);
-        cx.notify();
+        if draw_now {
+            cx.notify();
+        }
     }
 
     /// Ayar açıksa dosya değişince yeniden yükler (klasör izlenir, dosyanın zamanı ve boyutu karşılaştırılır).
@@ -832,7 +861,7 @@ impl Render for LookWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::{BAR_AWAY_LOOKS, BarAway, should_reload};
+    use super::{BAR_AWAY_LOOKS, BarAway, should_reload, size_changes};
 
     #[test]
     fn the_bar_goes_after_the_pointer_was_away_a_few_looks_in_a_row() {
@@ -856,6 +885,14 @@ mod tests {
             assert!(!c.hide_now(false, true));
         }
         assert!(!c.hide_now(false, false), "the menu closed just now: the count starts here");
+    }
+
+    #[test]
+    fn a_new_picture_size_is_seen_and_a_settling_frame_is_not() {
+        assert!(size_changes((800.0, 600.0), (600.0, 800.0)), "the next picture is taller than it is wide");
+        assert!(size_changes((800.0, 600.0), (800.0, 603.0)));
+        assert!(!size_changes((800.0, 600.0), (802.0, 598.0)), "the window settling on the size it was asked for");
+        assert!(!size_changes((800.0, 600.0), (800.0, 600.0)));
     }
 
     #[test]
