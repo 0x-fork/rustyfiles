@@ -1596,6 +1596,10 @@ pub struct Settings {
     /// its events are shown in the Dock's calendar, read-only (empty: none, and nothing is fetched). A secret: never logged.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub dock_calendar_url: String,
+    /// With auto-hide on: how long the pointer has to stay at the screen's edge before the dock comes up, in tens of milliseconds
+    /// (0: at once, as it always did). With a wait, the buttons along the bottom of a window can be used without the dock coming up
+    /// over them each time the pointer passes the edge.
+    pub dock_reveal_delay: u8,
     /// The dock's islands on a solid fill instead of the glass (off; issue 113).
     pub dock_opaque: bool,
     /// The glass's tone follows what is behind it (on): light glass with dark text over a bright page. Off: the theme alone decides,
@@ -2144,6 +2148,7 @@ impl Default for Settings {
             dock_autohide_slide: false,
             dock_start_main_only: false,
             dock_calendar_url: String::new(),
+            dock_reveal_delay: 0,
             dock_opaque: false,
             dock_adaptive_tone: true,
             dock_performance: false,
