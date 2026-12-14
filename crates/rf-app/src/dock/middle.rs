@@ -1436,6 +1436,9 @@ impl Render for MiddleIsland {
         // the dock's size factor: the arithmetic below is in dock units, a length is drawn as units times `k`
         let k = env.size;
         let u = move |v: f32| px(v * k);
+        // the middle island never grows a panel, so reusing `set_hidden` cannot fight `grow_host`; split the reason out if that ever changes.; put only the glass away (issue #1971).
+        let empty = self.items.is_empty();
+        self.glass.borrow_mut().set_hidden(empty);
         // the palette follows the tone (what is behind the glass), the fill below it is the island's own while the glass is not running
         let (pal, fallback) = super::host::frame_palette(&self.glass, window);
         let strength = cx.global::<Settings>().dock_magnify.strength();
@@ -1620,7 +1623,7 @@ impl Render for MiddleIsland {
         };
         let physical_glass = physical(glass_px);
         // the New Year's snow on the glass as it is drawn in this frame (seasonal.rs); none while the merged bar has taken the glass
-        let snow = (crate::seasonal::on(cx) && !self.glass.borrow().merged() && !super::snow_strip::covers(mon, cx))
+        let snow = (!empty && crate::seasonal::on(cx) && !self.glass.borrow().merged() && !super::snow_strip::covers(mon, cx))
             .then(|| crate::seasonal::snow_cap(Some(physical_glass.map(|v| v / env.scale)), rf_win::dock::layout::px(radius(), scale) as f32 / env.scale, pal.mix < 0.5));
         let parts = hit::parts(physical_glass, rf_win::dock::layout::px(radius(), scale) as f32, &boxes, (physical_w * scale).round() as i32, (physical_h * scale).round() as i32);
         host::set_middle_frame(mon, &self.glass, physical_glass, parts, cx);
@@ -1975,7 +1978,7 @@ impl Render for MiddleIsland {
 
         // The glass paints its own fill only while the engine's glass is not running. The window is bigger than the glass, so the fill is
         // the glass's rectangle in it (`pic.glass`), not the whole view; its colours are the tone's, as on main.
-        let fill = fallback.then(|| {
+        let fill = (fallback && !empty).then(|| {
             div()
                 .absolute()
                 .when(!vertical, |d| d.left(u(pic.glass[0])).top(u(pic.glass[1])).w(u(pic.glass[2])).h(px(glass_h)))
