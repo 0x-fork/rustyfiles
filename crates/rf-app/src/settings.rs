@@ -840,6 +840,15 @@ fn is_default_preview_height(h: &f32) -> bool {
     *h == rf_core::previewpane::BOTTOM_DEFAULT_H
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NarrowPreviewMode {
+    #[default]
+    Hide,
+    Float,
+    Normal,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -964,6 +973,7 @@ pub struct Settings {
     /// the Properties can have an option to hide".
     pub preview_details: bool,
     pub preview_autoplay_video: bool,
+    pub preview_narrow_mode: NarrowPreviewMode,
     pub renderer: RendererPref,
     pub restore_session: bool,
     /// Last session's tab locations ("" = Home).
@@ -2066,6 +2076,7 @@ impl Default for Settings {
             tab_terminal_button: true,
             preview_details: true,
             preview_autoplay_video: false,
+            preview_narrow_mode: NarrowPreviewMode::Hide,
             type_to_filter: false,
             filter_arrow_navigation: false,
             type_to_search: false,

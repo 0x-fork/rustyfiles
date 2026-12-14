@@ -3278,4 +3278,8 @@ pub const EN: &[(&str, &str)] = &[
     ("İzin imlecin yolunu kaç milisaniye geriden izleyeceği. Uzun iz daha çok bulanık görünür.", "How many milliseconds of the pointer's path the trail follows. A longer trail looks more blurred."),
     ("İzin hangi hızdan sonra başlayacağı, saniyede santimetre. Yavaş harekette iz olmaz.", "From what speed on the trail shows, in centimetres a second. Slow movement leaves no trail."),
     ("Son kullanılanlardan kaldır", "Remove from recent items"),
+    ("Narrow window preview", "Narrow window preview"),
+    ("Preview pane behavior on narrow or vertical monitors: Close, Float over list, or Normal (always open)", "Preview pane behavior on narrow or vertical monitors: Close, Float over list, or Normal (always open)"),
+    ("Float", "Float"),
+    ("Normal (always open)", "Normal (always open)"),
 ];
