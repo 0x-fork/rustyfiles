@@ -8665,15 +8665,20 @@ impl FolderView {
                     row
                 })
             });
-            // OneDrive & co. (Files' sync status): online-only = cloud, always kept here = check
+            // OneDrive & co. (Files' sync status): online-only = cloud, always kept here = check.
+            // A plain local item beside a sync folder has no sync state and the cell stays blank
+            // (issue 2613). Only an item the listing marked with the Cloud Files tag counts as
+            // available here (issue 1719).
             let sync_cell = col_sync.then(|| {
                 const PINNED: u32 = 0x80000;
-                let (icon, color, label) = if e.is_cloud_placeholder() {
-                    (Some(L::Cloud), p.accent, t!("Yalnızca çevrimiçi"))
+                let state = if e.is_cloud_placeholder() {
+                    Some((L::Cloud, p.accent, t!("Yalnızca çevrimiçi")))
                 } else if e.attrs & PINNED != 0 {
-                    (Some(L::CircleCheck), gpui_kit::rgb(0x2EA043).into(), t!("Her zaman bu cihazda"))
+                    Some((L::CircleCheck, gpui_kit::rgb(0x2EA043).into(), t!("Her zaman bu cihazda")))
+                } else if e.cloud {
+                    Some((L::CircleCheck, p.text_tertiary, t!("Bu cihazda kullanılabilir")))
                 } else {
-                    (Some(L::CircleCheck), p.text_tertiary, t!("Bu cihazda kullanılabilir"))
+                    None
                 };
                 h_flex()
                     .w(px(cw[6]))
@@ -8683,8 +8688,8 @@ impl FolderView {
                     .items_center()
                     .overflow_hidden()
                     .text_color(p.text_secondary)
-                    .children(icon.map(|ic| Icon::new(ic).size(px(14.)).text_color(color)))
-                    .child(Self::held_text(label, cx))
+                    .children(state.map(|(ic, color, _)| Icon::new(ic).size(px(14.)).text_color(color)))
+                    .children(state.map(|(_, _, label)| Self::held_text(label, cx)))
             });
             let cloud_badge = if col_sync { None } else {
                 const PINNED: u32 = 0x80000;
