@@ -1,5 +1,5 @@
 //! "Set as default file manager" (Files' Advanced setting), per-user (HKCU only, no admin):
-//! folders and Win+E and the Recycle Bin open in rustyfiles. Same keys as Files' SetFilesAsDefault.reg. Archives
+//! folders and Win+E and the Recycle Bin and This PC open in rustyfiles. Same keys as Files' SetFilesAsDefault.reg. Archives
 //! are offered as an app registration (see `register_app`): the user picks rustyfiles for them
 //! in Windows' Default apps.
 //!
@@ -10,8 +10,15 @@ use windows_registry::{CURRENT_USER, Key};
 
 pub const CLASSES: &str = r"Software\Classes";
 const WIN_E_CLSID: &str = r"CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}";
-/// The Recycle Bin class. The desktop icon runs its open verb (issue 2577).
+/// The Recycle Bin and This PC classes. Their desktop icons run the open verb (issue 2577).
 const RECYCLE_BIN_CLSID: &str = r"CLSID\{645FF040-5081-101B-9F08-00AA002F954E}";
+const THIS_PC_CLSID: &str = r"CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
+/// Shell classes whose open verb points at rustyfiles with a fixed shell name. The app maps
+/// each name to its own view.
+const SHELL_CLASS_VERBS: [(&str, &str); 2] = [
+    (RECYCLE_BIN_CLSID, "shell:RecycleBinFolder"),
+    (THIS_PC_CLSID, "shell:MyComputerFolder"),
+];
 /// zip (CompressedFolder) and 7z, rar, tar, gz… (ArchiveFolder): their `open` verbs. Earlier
 /// versions pointed these at rustyfiles; no more: "Open with" then merged Windows' own handler
 /// ("File Explorer") with ours into one entry with Explorer's name. Ours are removed.
@@ -24,9 +31,8 @@ fn set_command(base: &Key, sub: &str, command: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The shell name is fixed here. The app maps it to its own Recycle Bin view.
-fn set_recycle_bin_verb(base: &Key, exe: &str) -> anyhow::Result<()> {
-    set_command(base, &format!(r"{RECYCLE_BIN_CLSID}\shell\open\command"), &format!("\"{exe}\" \"shell:RecycleBinFolder\""))
+fn set_shell_class_verb(base: &Key, exe: &str, clsid: &str, shell_name: &str) -> anyhow::Result<()> {
+    set_command(base, &format!(r"{clsid}\shell\open\command"), &format!("\"{exe}\" \"{shell_name}\""))
 }
 
 /// Registers `exe` under `classes_root` (normally `CLASSES`; tests pass a scratch key).
@@ -36,7 +42,9 @@ pub fn enable(exe: &str, classes_root: &str) -> anyhow::Result<()> {
     set_command(&base, r"Folder\shell\open\command", &cmd)?;
     set_command(&base, r"Folder\shell\explore\command", &cmd)?;
     set_command(&base, &format!(r"{WIN_E_CLSID}\shell\opennewwindow\command"), &format!("\"{exe}\""))?;
-    set_recycle_bin_verb(&base, exe)?;
+    for (clsid, shell_name) in SHELL_CLASS_VERBS {
+        set_shell_class_verb(&base, exe, clsid, shell_name)?;
+    }
     remove_archive_verbs(classes_root);
     register_app(exe, classes_root)
 }
@@ -140,17 +148,23 @@ fn remove_archive_verbs(classes_root: &str) -> bool {
 }
 
 /// Brings an older registration up to date. The archive app registration is added and the old
-/// archive verb overrides go and a missing Recycle Bin verb is written (issue 2577). A Recycle
-/// Bin verb that another program wrote stays. True when it changed something.
+/// archive verb overrides go and a missing shell class verb is written (issue 2577). A verb
+/// that another program wrote stays. True when it changed something.
 pub fn add_archives(exe: &str, classes_root: &str) -> bool {
     if !is_enabled(classes_root) {
         return false;
     }
     let removed = remove_archive_verbs(classes_root);
     let added = !app_registered(exe, classes_root) && register_app(exe, classes_root).is_ok();
-    let bin = verb_command(classes_root, &format!(r"{RECYCLE_BIN_CLSID}\shell\open")).is_none_or(|c| c.trim().is_empty())
-        && CURRENT_USER.create(classes_root).is_ok_and(|base| set_recycle_bin_verb(&base, exe).is_ok());
-    removed || added || bin
+    let mut class_verbs = false;
+    if let Ok(base) = CURRENT_USER.create(classes_root) {
+        for (clsid, shell_name) in SHELL_CLASS_VERBS {
+            if verb_command(classes_root, &format!(r"{clsid}\shell\open")).is_none_or(|c| c.trim().is_empty()) {
+                class_verbs |= set_shell_class_verb(&base, exe, clsid, shell_name).is_ok();
+            }
+        }
+    }
+    removed || added || class_verbs
 }
 
 /// Another program's folder handler (Discord, 2026-11-29: File Pilot's `Directory\shell\open`, left pointing at an exe that was
@@ -245,9 +259,11 @@ pub fn disable(classes_root: &str) -> anyhow::Result<()> {
         // missing keys are fine
         let _ = base.remove_tree(sub);
     }
-    // Only our open verb goes. The rest of the class may hold a choice of the user.
-    if ours(classes_root, &format!(r"{RECYCLE_BIN_CLSID}\shell\open")) {
-        let _ = base.remove_tree(format!(r"{RECYCLE_BIN_CLSID}\shell\open"));
+    // Only our open verbs go. The rest of each class may hold a choice of the user.
+    for (clsid, _) in SHELL_CLASS_VERBS {
+        if ours(classes_root, &format!(r"{clsid}\shell\open")) {
+            let _ = base.remove_tree(format!(r"{clsid}\shell\open"));
+        }
     }
     give_back_folders(classes_root);
     remove_archive_verbs(classes_root);
@@ -398,6 +414,8 @@ mod tests {
         assert_eq!(k.get_string("").unwrap(), "\"C:\\x\\rustyfiles.exe\"");
         // the desktop Recycle Bin runs this verb (issue 2577)
         assert_eq!(verb_command(&root, &format!(r"{RECYCLE_BIN_CLSID}\shell\open")).as_deref(), Some(r#""C:\x\rustyfiles.exe" "shell:RecycleBinFolder""#));
+        // the desktop This PC icon runs this verb too (issue 2577)
+        assert_eq!(verb_command(&root, &format!(r"{THIS_PC_CLSID}\shell\open")).as_deref(), Some(r#""C:\x\rustyfiles.exe" "shell:MyComputerFolder""#));
         // Windows' own archive handlers stay Explorer's
         assert!(!ARCHIVE_VERBS.iter().any(|v| ours(&root, v)));
         assert!(app_registered(r"C:\x\rustyfiles.exe", &root));
@@ -409,10 +427,12 @@ mod tests {
         assert!(add_archives(r"C:\x\rustyfiles.exe", &root));
         assert!(!ours(&root, ARCHIVE_VERBS[1]));
         assert!(!add_archives(r"C:\x\rustyfiles.exe", &root)); // nothing left to do
-        // an older registration with no Recycle Bin verb gains it (issue 2577)
+        // an older registration with no shell class verbs gains them (issue 2577)
         let _ = base.remove_tree(format!(r"{RECYCLE_BIN_CLSID}\shell\open"));
+        let _ = base.remove_tree(format!(r"{THIS_PC_CLSID}\shell\open"));
         assert!(add_archives(r"C:\x\rustyfiles.exe", &root));
         assert!(ours(&root, &format!(r"{RECYCLE_BIN_CLSID}\shell\open")));
+        assert!(ours(&root, &format!(r"{THIS_PC_CLSID}\shell\open")));
         assert!(!add_archives(r"C:\x\rustyfiles.exe", &root)); // nothing left to do
         // the open verb lost while the explore verb is ours: written again whole (issue 97)
         let _ = base.remove_tree(r"Folder\shell\open\command");
@@ -422,16 +442,19 @@ mod tests {
         disable(&root).unwrap();
         assert!(!is_enabled(&root));
         assert_eq!(verb_command(&root, &format!(r"{RECYCLE_BIN_CLSID}\shell\open")), None);
+        assert_eq!(verb_command(&root, &format!(r"{THIS_PC_CLSID}\shell\open")), None);
         assert!(!ARCHIVE_VERBS.iter().any(|v| ours(&root, v)));
         assert!(!app_registered(r"C:\x\rustyfiles.exe", &root));
         assert!(CURRENT_USER.open(format!(r"{root}\{PROGID}")).is_err());
         // another app's archive verb survives
         set_command(&base, &format!(r"{}\command", ARCHIVE_VERBS[0]), r"C:\7z\7zFM.exe %1").unwrap();
-        // another app's Recycle Bin verb survives too
+        // another app's shell class verbs survive too
         set_command(&base, &format!(r"{RECYCLE_BIN_CLSID}\shell\open\command"), r"C:\other\other.exe").unwrap();
+        set_command(&base, &format!(r"{THIS_PC_CLSID}\shell\open\command"), r"C:\other\other.exe").unwrap();
         disable(&root).unwrap();
         assert!(CURRENT_USER.open(format!(r"{root}\{}\command", ARCHIVE_VERBS[0])).is_ok());
         assert_eq!(verb_command(&root, &format!(r"{RECYCLE_BIN_CLSID}\shell\open")).as_deref(), Some(r"C:\other\other.exe"));
+        assert_eq!(verb_command(&root, &format!(r"{THIS_PC_CLSID}\shell\open")).as_deref(), Some(r"C:\other\other.exe"));
         let _ = CURRENT_USER.remove_tree(format!(r"Software\rustyfiles-test-{}", std::process::id()));
         assert!(should_forward_to_explorer("::{26EE0668-A00A-44D7-9371-BEB064C98683}"));
         assert!(is_shell_place("::{26EE0668-A00A-44D7-9371-BEB064C98683}"));
