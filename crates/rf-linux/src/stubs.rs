@@ -771,6 +771,7 @@ pub mod network {
     pub struct Share {
         pub name: String,
         pub remark: String,
+        pub printer: bool,
     }
     pub fn server_root(_p: &Path) -> Option<String> { None }
     pub fn shares(_server: &str) -> std::io::Result<Vec<Share>> { Ok(Vec::new()) }
