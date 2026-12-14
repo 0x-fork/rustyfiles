@@ -328,7 +328,13 @@ impl NotifView {
         self.closing = true;
         cx.background_executor()
             .spawn(async move {
-                if let Err(e) = startapps::launch(&app) {
+                // A program that is running comes to the front instead of being started again: started again, Chrome opened a new
+                // tab for every notification clicked (Discord, 2026-12-14). The notification's own action (the page it is about) is
+                // the program's to run, and Windows offers no way to run it from another program's list.
+                let groups = rf_win::dock::identity::running_groups();
+                if let Some(hwnd) = window_of(&groups, &app.id) {
+                    rf_win::dock::launch::activate(hwnd);
+                } else if let Err(e) = startapps::launch(&app) {
                     log::debug!("notifications: a program could not be started: {e:#}");
                 }
             })
@@ -768,5 +774,29 @@ impl Render for NotifView {
                 None => body.into_any_element(),
             })
             .into_any_element()
+    }
+}
+
+/// The window to bring forward for a notification of `app_id`: the first (frontmost) window of the running app with that id.
+fn window_of(groups: &[(String, Vec<rf_win::tasklist::Task>)], app_id: &str) -> Option<isize> {
+    let id = app_id.trim();
+    groups.iter().find(|(g, _)| g.eq_ignore_ascii_case(id)).and_then(|(_, tasks)| tasks.first()).map(|t| t.hwnd)
+}
+
+#[cfg(test)]
+mod open_tests {
+    use super::window_of;
+    use rf_win::tasklist::Task;
+
+    fn task(hwnd: isize) -> Task {
+        Task { hwnd, title: String::new(), pid: 1, exe: None, app_id: None, minimized: false, relaunch: None }
+    }
+
+    #[test]
+    fn a_notification_brings_its_running_app_forward_and_starts_it_only_when_none_runs() {
+        let groups = vec![("Chrome".to_string(), vec![task(7), task(8)]), ("Discord".to_string(), vec![task(9)])];
+        assert_eq!(window_of(&groups, "chrome"), Some(7), "the frontmost window of the app, id in any case");
+        assert_eq!(window_of(&groups, "Spotify"), None, "not running: started");
+        assert_eq!(window_of(&[("Chrome".to_string(), Vec::new())], "Chrome"), None);
     }
 }
