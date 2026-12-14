@@ -985,6 +985,14 @@ fn level_height(items: &[Item], quick: bool, m: &Metrics) -> f32 {
     m.pad_y * 2. + if quick { quick_h() } else { 0. } + items.iter().map(|i| i.height(m)).sum::<f32>()
 }
 
+/// The height a level's own window is opened at: `level_height` counts the content only, but the opaque panel's `border_1`
+/// sits inside that window, so the window needs a pixel more at the top and at the bottom or the border eats into the
+/// padding (issue 1877: the last row's highlight 3 px from the bottom border against 5 px at the sides). The glass
+/// panels have no border and open at `level_height` itself.
+fn popup_height(items: &[Item], quick: bool, m: &Metrics, opaque: bool) -> f32 {
+    level_height(items, quick, m) + if opaque { 2. } else { 0. }
+}
+
 /// Where the first level of a menu of height `h` stands inside `ay..=bottom` when it is opened at `py`: below the pointer when it
 /// fits there, above it when it does not, and never off the area. A click within `EDGE` of the top edge used to fall in the "does
 /// not fit below" branch and land on the *bottom* edge, a screen away from the pointer (issue 1795).
@@ -1698,6 +1706,12 @@ impl MenuView {
         menu_w().max(self.min_w)
     }
 
+    /// Whether the panels are drawn with the opaque `border_1` panel (the in-window fallback and the Solid popups), as
+    /// opposed to the borderless glass ones: their windows are `popup_height` tall, these are `level_height` tall.
+    fn bordered(&self) -> bool {
+        matches!(self.background, WindowBackgroundAppearance::Opaque)
+    }
+
     /// Rects of every visible level inside `area`, for a menu opened at `anchor` (same space:
     /// window-local for the in-window menu, screen for popups). Fixed width + known row heights
     /// mean positions are computed, not measured, so cascading submenus flip left / move up
@@ -1711,7 +1725,10 @@ impl MenuView {
         let mut out: Vec<Bounds<Pixels>> = Vec::new();
         for (lv, items) in levels.iter().enumerate() {
             let quick = lv == 0 && !self.quick.is_empty();
-            let h = level_height(items, quick, &m).min(max_h);
+            // a bordered panel's border sits outside its content (the in-window fallback) or inside its window (the
+            // popups): only the popups need the extra 2 px, and the in-window menus keep `level_height` (issue 1877)
+            let bordered = self.bordered() && self.popup.is_some() && std::env::var_os("RF_INWINDOW_MENU").is_none();
+            let h = popup_height(items, quick, &m, bordered).min(max_h);
             let (x, y) = match out.last() {
                 None => {
                     let (px_, py_) = (f32::from(anchor.x), f32::from(anchor.y));
@@ -1762,8 +1779,12 @@ impl MenuView {
         let m = liquid::metrics(self.liquid);
         let quick = lv == 0 && !self.quick.is_empty();
         let full = level_height(items, quick, &m);
-        let scroll = max_h.is_some_and(|mh| full > mh + 0.5);
-        let list_max = max_h.unwrap_or(full) - 2. * m.pad_y - if quick { quick_h() } else { 0. };
+        // `max_h` is the window's height on the popup path, borders included (see `popup_height`): a level that exactly
+        // fills its area is not more than the content, so it must not scroll (issue 1877)
+        let bordered = self.bordered() && self.popup.is_some() && std::env::var_os("RF_INWINDOW_MENU").is_none();
+        let cap = max_h.map(|mh| mh - if bordered { 2. } else { 0. });
+        let scroll = cap.is_some_and(|mh| full > mh + 0.5);
+        let list_max = cap.unwrap_or(full) - 2. * m.pad_y - if quick { quick_h() } else { 0. };
         let handle = self.scroll_of(lv);
         let mut list =
             v_flex().id(("menu-list", lv)).relative().when(scroll, |d| d.max_h(px(list_max)).overflow_y_scroll().track_scroll(&handle));
@@ -1915,7 +1936,7 @@ fn mnemonic_match(items: &[Item], current_hl: Option<usize>, ch: char) -> Mnemon
 
 #[cfg(test)]
 mod tests {
-    use super::{AfterClose, Capsule, Item, MenuIcon, MnemonicMatch, after_close, capsule_target, expand_sides, level_height, mnemonic_candidates, mnemonic_match, should_reactivate_menu_owner, without_stray_separators};
+    use super::{AfterClose, Capsule, Item, MenuIcon, MnemonicMatch, after_close, capsule_target, expand_sides, level_height, mnemonic_candidates, mnemonic_match, popup_height, should_reactivate_menu_owner, without_stray_separators};
 
     /// Issue 1400: with the side buttons shown as rows, "Copy in quotation marks (Ctrl+Alt+C)" was the row's name; the shortcut
     /// belongs in the row's shortcut column, as the row above it has its own.
@@ -2000,6 +2021,20 @@ mod tests {
         assert_eq!(level_height(&rows(5, 2), false, &m), 12.0 + 5.0 * 34.0 + 2.0 * 9.0);
         assert_eq!(Item::Separator.height(&m), 9.0);
         assert_eq!(rows(1, 0)[0].height(&m), 34.0);
+    }
+
+    /// Issue 1877: the opaque panel's `border_1` sits inside its popup window, so a window opened at `level_height`
+    /// had its bottom (and top) padding eaten by the border: the last row's highlight stood 3 px from the bottom
+    /// border against 5 px at the sides. The bordered popup needs the content height plus the two border pixels;
+    /// the borderless glass panels and (outside `popup_height`) the content itself keep `level_height`.
+    #[test]
+    fn a_bordered_popup_opens_two_pixels_taller_than_its_content() {
+        for liquid in [false, true] {
+            let m = metrics(liquid);
+            assert_eq!(popup_height(&rows(5, 2), false, &m, true), level_height(&rows(5, 2), false, &m) + 2.0);
+            assert_eq!(popup_height(&rows(5, 2), false, &m, false), level_height(&rows(5, 2), false, &m));
+            assert_eq!(popup_height(&rows(1, 0), true, &m, true), level_height(&rows(1, 0), true, &m) + 2.0);
+        }
     }
 
     #[test]
