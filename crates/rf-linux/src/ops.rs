@@ -73,11 +73,17 @@ impl Run<'_> {
 
 /// `name (2).ext`, `name (3).ext`… the first one free in `dir`.
 fn keep_both_name(dir: &Path, name: &str, is_dir: bool) -> PathBuf {
+    free_name(dir, name, is_dir, &[])
+}
+
+/// The same, also skipping the names `taken` already has: a plan can send several sources of one
+/// name to one folder before any of them is on disk (issue 2536).
+fn free_name(dir: &Path, name: &str, is_dir: bool, taken: &[PathBuf]) -> PathBuf {
     let (stem, ext) = if is_dir { (name, "") } else { split_ext(name) };
     for n in 2..100_000 {
         let candidate = if ext.is_empty() { format!("{stem} ({n})") } else { format!("{stem} ({n}).{ext}") };
         let p = dir.join(candidate);
-        if std::fs::symlink_metadata(&p).is_err() {
+        if std::fs::symlink_metadata(&p).is_err() && !taken.contains(&p) {
             return p;
         }
     }
@@ -280,6 +286,18 @@ pub fn transfer(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: &
         }
     }
 
+    // Two sources of one name must not end at one path: the second copy would write over the
+    // first, and a move then deletes both sources (issue 2536). The first keeps the name; the
+    // others are kept beside it, as "Keep both" does.
+    let mut taken: Vec<PathBuf> = Vec::new();
+    for (src, dst) in plan.iter_mut() {
+        if taken.contains(dst) {
+            let name = dst.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            *dst = free_name(dest_dir, &name, src.is_dir(), &taken);
+        }
+        taken.push(dst.clone());
+    }
+
     let mut totals = Totals::default();
     for (src, _) in &plan {
         measure(src, &mut totals);
@@ -479,6 +497,47 @@ mod tests {
         std::fs::write(d.join("x/y/z"), b"1").unwrap();
         assert!(delete_permanent(&[d.join("x")], &tracker()).unwrap());
         assert!(!d.join("x").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Issue 2536: two sources of one name must not end at one path. Without a
+    /// clash question the second copy wrote over the first.
+    #[test]
+    fn two_sources_of_one_name_both_arrive() {
+        let d = scratch("twice");
+        for sub in ["a", "b", "out"] {
+            std::fs::create_dir(d.join(sub)).unwrap();
+        }
+        std::fs::write(d.join("a/report.txt"), b"first").unwrap();
+        std::fs::write(d.join("b/report.txt"), b"second").unwrap();
+        let sources = [d.join("a/report.txt"), d.join("b/report.txt")];
+        assert!(transfer(Transfer::Copy, &sources, &d.join("out"), &tracker()).unwrap());
+        assert_eq!(std::fs::read(d.join("out/report.txt")).unwrap(), b"first");
+        assert_eq!(std::fs::read(d.join("out/report (2).txt")).unwrap(), b"second");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Issue 2536: "Replace" answered for both sources of one name wrote both to
+    /// one path, and the move then deleted both sources: one file was lost.
+    #[test]
+    fn replacing_twice_keeps_the_second_file_beside_the_first() {
+        let d = scratch("twice-replace");
+        for sub in ["a", "b", "out"] {
+            std::fs::create_dir(d.join(sub)).unwrap();
+        }
+        std::fs::write(d.join("a/report.txt"), b"first").unwrap();
+        std::fs::write(d.join("b/report.txt"), b"second").unwrap();
+        std::fs::write(d.join("out/report.txt"), b"old").unwrap();
+        let mut t = tracker();
+        t.ask = Some(Box::new(|c| {
+            assert_eq!(c.len(), 2, "one clash for each source");
+            Some(vec![Resolve::Replace; c.len()])
+        }));
+        let sources = [d.join("a/report.txt"), d.join("b/report.txt")];
+        assert!(transfer(Transfer::Move, &sources, &d.join("out"), &t).unwrap());
+        assert_eq!(std::fs::read(d.join("out/report.txt")).unwrap(), b"first");
+        assert_eq!(std::fs::read(d.join("out/report (2).txt")).unwrap(), b"second");
+        assert!(!d.join("a/report.txt").exists() && !d.join("b/report.txt").exists(), "both sources moved");
         let _ = std::fs::remove_dir_all(&d);
     }
 }
