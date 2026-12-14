@@ -9,6 +9,7 @@
 mod ops;
 mod devices;
 mod inotify;
+pub mod lockers;
 pub mod platform;
 mod stubs;
 mod thumbnails;
