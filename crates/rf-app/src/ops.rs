@@ -65,6 +65,13 @@ pub(crate) fn classic_extra_shown(id: u32, background: bool, mp: &crate::setting
     }
 }
 
+/// Whether a classic-menu outcome ends in a rename box in our window: Rename itself, and a new folder or text file, whose
+/// name is typed in the box that follows. The window has to be brought back to the front for all three, or the box opens
+/// in an inactive window with no selection and no caret.
+fn classic_outcome_opens_rename(outcome: &MenuOutcome) -> bool {
+    matches!(outcome, MenuOutcome::Rename | MenuOutcome::Custom(MENU_NEW_FOLDER | MENU_NEW_TEXT))
+}
+
 /// Our "in use" window, for `path` that another program holds (the shell showed its own "File In Use" / "Folder In Use"): it names
 /// the programs that hold it (`rf_win::lockers`: open files, and programs working in a folder), and offers Retry, Close the programs
 /// (as their own close buttons would: they may ask to save) and Cancel. A program that is still there after that (it has no window of
@@ -919,14 +926,14 @@ impl FolderView {
             if folder {
                 let name = crate::archive_view::unique_name(t!("Yeni klasör"), "", &taken);
                 crate::archive_view::mkdir_inside(cx, archive, inner, name.clone());
-                self.set_reselect(name);
+                self.expect_new_item_listed(name);
             } else {
                 let name = crate::archive_view::unique_name(t!("Yeni metin belgesi"), ".txt", &taken);
                 let tmp = std::env::temp_dir().join(format!("rustyfiles-new-{}", std::process::id()));
                 let file = tmp.join(&name);
                 if std::fs::create_dir_all(&tmp).and_then(|_| std::fs::write(&file, b"")).is_ok() {
                     crate::archive_view::add_into(cx, archive, std::path::PathBuf::from(inner), vec![file]);
-                    self.set_reselect(name);
+                    self.expect_new_item_listed(name);
                 }
             }
             return;
@@ -1395,7 +1402,7 @@ impl FolderView {
             });
             // The menu is shown for the shell thread's own window, brought to the front for it, and that window stays in front after
             // the menu closes. The rename box would then open in an inactive window, with no selection and no caret.
-            if outcome == MenuOutcome::Rename {
+            if classic_outcome_opens_rename(&outcome) {
                 let _ = handle.update(cx, |_, window, _| {
                     if !window.is_window_active() {
                         window.activate_window();
@@ -1849,7 +1856,7 @@ mod tests {
     use super::{
         MENU_7Z, MENU_BULK_RENAME, MENU_COPY_NAME, MENU_COPY_PATH, MENU_COPY_STEM, MENU_EXTRACT_HERE, MENU_EXTRACT_PICK, MENU_EXTRACT_SMART, MENU_EXTRACT_TO,
         MENU_NEW_FOLDER, MENU_NEW_TAB, MENU_NEW_TEXT, MENU_OPEN_LOCATION, MENU_OTHER_COPY, MENU_OTHER_MOVE, MENU_OTHER_OPEN, MENU_PASTE,
-        MENU_PIN, MENU_SHELF, MENU_TAGS, MENU_TERMINAL, MENU_TERMINAL_ADMIN, MENU_ZIP, classic_extra_shown,
+        MENU_PIN, MENU_SHELF, MENU_TAGS, MENU_TERMINAL, MENU_TERMINAL_ADMIN, MENU_ZIP, classic_extra_shown, classic_outcome_opens_rename,
     };
     use crate::settings::MenuPrefs;
     use std::sync::Arc;
@@ -1933,6 +1940,20 @@ mod tests {
         assert!(one(|m| m.open_in_new_window = false).is_empty());
         assert!(one(|m| m.create_shortcut = false).is_empty());
         assert!(one(|m| m.select = false).is_empty());
+    }
+
+    /// A new folder or text file from the classic menu ends in a rename box just as Rename does, so the window is brought
+    /// back to the front for it too; the other rows open no box.
+    #[test]
+    fn classic_new_item_outcomes_open_a_rename_box() {
+        use rf_win::ctxmenu::MenuOutcome;
+        assert!(classic_outcome_opens_rename(&MenuOutcome::Rename));
+        assert!(classic_outcome_opens_rename(&MenuOutcome::Custom(MENU_NEW_FOLDER)));
+        assert!(classic_outcome_opens_rename(&MenuOutcome::Custom(MENU_NEW_TEXT)));
+        assert!(!classic_outcome_opens_rename(&MenuOutcome::Custom(MENU_PASTE)));
+        assert!(!classic_outcome_opens_rename(&MenuOutcome::Custom(MENU_TERMINAL)));
+        assert!(!classic_outcome_opens_rename(&MenuOutcome::Dismissed));
+        assert!(!classic_outcome_opens_rename(&MenuOutcome::Invoked("open".into())));
     }
 
     fn tree(root: &std::path::Path) {
