@@ -1246,6 +1246,8 @@ pub struct FolderView {
     pub(crate) entries: Vec<Entry>,
     /// Search mode only: parent folder of each entry (aligned with `entries`).
     parents: Vec<Arc<std::path::Path>>,
+    /// Tag view only: the paths the open tag listing was made from, so a tag change elsewhere reloads it (tail of PR #470).
+    tag_paths: Vec<PathBuf>,
     /// Shell folders only: what the shell knows about each entry (aligned with `entries`).
     pub(crate) shell_items: Vec<rf_win::shellfolder::ShellChild>,
     /// Parsing names of the items shown from a kept list that the listing now running has not found again (Msg::ShellKept).
@@ -1607,6 +1609,13 @@ impl FolderView {
         cx.observe_global::<crate::tags::Tags>(|this, cx| {
             // (a sort by tag makes its ranks again; any other key: one comparison)
             this.sortx_tags_changed(cx);
+            if let Location::Tag(id) = this.location().clone() {
+                let now = cx.global::<crate::tags::Tags>().0.paths_with(id);
+                if now != this.tag_paths {
+                    this.load(cx);
+                    return;
+                }
+            }
             if this.group == GroupBy::Tag {
                 this.refresh_tag_snap(cx);
                 this.rebuild_visible();
@@ -1710,6 +1719,7 @@ impl FolderView {
             grouped_at: 0,
             cloud_cache: Default::default(),
             parents: Vec::new(),
+            tag_paths: Vec::new(),
             shell_items: Vec::new(),
             shell_kept: std::collections::HashSet::new(),
             shell_title: None,
@@ -2733,6 +2743,7 @@ impl FolderView {
         self.overlay_want.clear();
         self.overlay_soon = None;
         self.renaming = None;
+        self.tag_paths.clear();
         self._rename_sub = None;
         self.multi = None;
         self.renamed = None;
@@ -3175,6 +3186,7 @@ impl FolderView {
         }
         if let Location::Tag(id) = self.location().clone() {
             let paths = cx.global::<crate::tags::Tags>().0.paths_with(id);
+            self.tag_paths = paths.clone();
             self.loading = true;
             self.load_started = Instant::now();
             let generation = self.generation;
