@@ -148,7 +148,7 @@ impl DesktopView {
             cx.spawn(async move |_, cx| {
                 if let Ok(Some(dir)) = rx.await {
                     // (always locked: the user's profile folder is not a thing to rename or re-attribute from the desktop)
-                    cx.update(|cx| crate::properties_view::open_with(vec![dir], images, true, cx));
+                    cx.update(|cx| crate::properties_view::open_with(vec![dir], images, crate::properties_view::Lock::ReadOnly, cx));
                 }
             })
             .detach();
