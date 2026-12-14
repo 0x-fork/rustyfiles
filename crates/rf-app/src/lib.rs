@@ -105,6 +105,7 @@ mod preview_trace;
 mod program_launch;
 mod properties_view;
 mod quick_commands;
+mod quick_jump;
 mod quick_search;
 mod quicklook;
 mod run_mode;
