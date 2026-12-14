@@ -304,6 +304,10 @@ fn process(s: &Sched, job: &Job, dir: PathBuf) {
     let cluster = slot.cluster.get().copied().flatten();
     let (mut bytes, mut files, mut alloc) = (0u64, 0u64, 0u64);
     let mut subdirs = Vec::new();
+    // Asking a file what it holds opens it: done for every larger file it made folder totals much slower on big trees. A
+    // compacted folder is compacted as a whole (compact /exe, CompactGUI), so its first larger files tell: two that hold
+    // their full size and the rest of the folder is taken by its sizes; one that holds less and every larger file is asked.
+    let (mut probes_left, mut compacted_here) = (2u8, false);
     let r = for_each_raw(&dir, |d| {
         let n = &d.cFileName;
         if n[0] == b'.' as u16 && (n[1] == 0 || (n[1] == b'.' as u16 && n[2] == 0)) {
@@ -333,8 +337,14 @@ fn process(s: &Sched, job: &Job, dir: PathBuf) {
                     wof_held_bytes(&path, size).unwrap_or(size)
                 } else if a & (attrs::COMPRESSED | SPARSE_FILE | attrs::REPARSE_POINT) != 0 {
                     crate::fileinfo::held_bytes(&path).unwrap_or(size)
-                } else if size > cl {
-                    crate::fileinfo::held_bytes(&path).map(|held| held.min(size)).unwrap_or(size)
+                } else if size > cl && (compacted_here || probes_left > 0) {
+                    let held = crate::fileinfo::held_bytes(&path).map(|held| held.min(size)).unwrap_or(size);
+                    if held < size {
+                        compacted_here = true;
+                    } else {
+                        probes_left = probes_left.saturating_sub(1);
+                    }
+                    held
                 } else {
                     size
                 };
