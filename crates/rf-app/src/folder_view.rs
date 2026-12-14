@@ -7375,6 +7375,13 @@ impl FolderView {
         }
     }
 
+    /// [`expect_new_item`] for a listing that is already on its way, so no reload of our own: inside an archive, the write
+    /// rereads the archive when it finishes, and that listing selects the new item and opens its rename box, as anywhere.
+    pub(crate) fn expect_new_item_listed(&mut self, name: String) {
+        self.set_reselect(name);
+        self.rename_after_load = true;
+    }
+
     /// A middle click on a folder opens it in a new tab, in every view (issue 245: only Details did).
     /// A wheel click (on empty space, a file, or a Settings page) starts the locked auto-scroll of Windows' lists: the list scrolls by
     /// how far the pointer is above or below the spot of the click, until the next click or a key (Discord, 2026-12-01: "Apps should
