@@ -2,7 +2,9 @@ use std::ops::Range;
 
 use gpui_kit::{
     AbsoluteLength, AnyElement, App, Bounds, ContentMask, Context, Element, ElementId, Entity, GlobalElementId, Hsla, InspectorElementId,
-    IntoElement, KeyDownEvent, LayoutId, Pixels, TextRun, Window, component::input::InputState, fill, point, size,
+    IntoElement, KeyDownEvent, LayoutId, Pixels, TextRun, Window,
+    base::input::{InputBaseState, InputModeKind},
+    fill, point, size,
 };
 use unicode_bidi::{BidiClass, BidiInfo, Level, bidi_class};
 use unicode_segmentation::UnicodeSegmentation;
@@ -27,8 +29,8 @@ pub fn capacity_line(free: &str, free_word: &str, total: &str) -> String {
     }
 }
 
-pub fn handle_key_down<T: 'static>(
-    state: &Entity<InputState>,
+pub fn handle_key_down<T: 'static, M: InputModeKind>(
+    state: &Entity<InputBaseState<M>>,
     ev: &KeyDownEvent,
     cx: &mut Context<T>,
 ) {
@@ -220,18 +222,22 @@ fn move_selection(
 /// "מסמך חדש 2.png" lit only the "מ" beside ".png" although the whole name was selected (typing replaced all of it).
 /// This wraps the box: under it, the selected letters are lit where they are drawn, and the toolkit's band is made clear
 /// for that frame. Boxes without right-to-left letters are left to the toolkit as before.
-pub fn selection<E: IntoElement>(state: &Entity<InputState>, font_size: impl Into<AbsoluteLength>, input: E) -> RtlSelection {
+pub fn selection<M: InputModeKind, E: IntoElement>(
+    state: &Entity<InputBaseState<M>>,
+    font_size: impl Into<AbsoluteLength>,
+    input: E,
+) -> RtlSelection<M> {
     RtlSelection { state: state.clone(), font_size: font_size.into(), child: input.into_any_element() }
 }
 
-pub struct RtlSelection {
-    state: Entity<InputState>,
+pub struct RtlSelection<M: InputModeKind> {
+    state: Entity<InputBaseState<M>>,
     /// The box's text size (the kit's box takes the size given to it, which its parent does not see).
     font_size: AbsoluteLength,
     child: AnyElement,
 }
 
-impl IntoElement for RtlSelection {
+impl<M: InputModeKind> IntoElement for RtlSelection<M> {
     type Element = Self;
 
     fn into_element(self) -> Self {
@@ -239,7 +245,7 @@ impl IntoElement for RtlSelection {
     }
 }
 
-impl Element for RtlSelection {
+impl<M: InputModeKind> Element for RtlSelection<M> {
     type RequestLayoutState = ();
     type PrepaintState = ();
 
@@ -277,7 +283,7 @@ impl Element for RtlSelection {
     }
 }
 
-impl RtlSelection {
+impl<M: InputModeKind> RtlSelection<M> {
     /// Where the selected letters are drawn, in window coordinates, and the box's text area; `None` leaves the
     /// selection to the toolkit.
     fn bands(&self, window: &mut Window, cx: &App) -> Option<(Vec<Bounds<Pixels>>, Bounds<Pixels>)> {
