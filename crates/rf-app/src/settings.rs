@@ -1599,6 +1599,12 @@ pub struct Settings {
     /// The bottom dock's apps beside Start and search instead of in the middle of the screen, as on Windows 10 (off). Issue 2004;
     /// the layout is vtinev's, from pull request 2021.
     pub dock_apps_left: bool,
+    /// The bottom dock's left island (Start and search) right before the apps instead of at the screen's left edge, the two centred
+    /// together, as on Windows 11 (off). Issue 971.
+    pub dock_left_centre: bool,
+    /// The space between Start and the apps while they are centred together, logical px (`layout::LEFT_CENTRE_SPACE`, 48, unless
+    /// chosen). Issue 971: the default room for the icons to grow looked like too big a gap with the magnification off.
+    pub dock_left_centre_space: u8,
     /// Legacy combined switch migrated into `dock_hide_recycle_bin` and `dock_hide_downloads` on load; kept so older files still read cleanly.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub dock_hide_places: bool,
@@ -2117,6 +2123,8 @@ impl Default for Settings {
             dock_labels: false,
             dock_pins_left: false,
             dock_apps_left: false,
+            dock_left_centre: false,
+            dock_left_centre_space: rf_win::dock::layout::LEFT_CENTRE_SPACE as u8,
             dock_hide_places: false,
             dock_hide_recycle_bin: false,
             dock_hide_downloads: false,
