@@ -1478,6 +1478,24 @@ pub(crate) fn can_restore_win_e_session(prefs: &crate::settings::Settings) -> bo
     prefs.run_in_background && prefs.startup == crate::settings::StartupPref::Continue && !prefs.session_tabs.is_empty()
 }
 
+pub(crate) fn startup_folder(prefs: &crate::settings::Settings) -> Option<PathBuf> {
+    if prefs.startup != crate::settings::StartupPref::NewTab
+        || prefs.new_tab_opens != crate::settings::NewTabOpens::Folder
+        || prefs.new_tab_folder.is_empty()
+    {
+        return None;
+    }
+    let raw = prefs.new_tab_folder.as_str();
+    if raw.starts_with(r"\\") || raw.starts_with("//") {
+        return None;
+    }
+    let p = PathBuf::from(raw);
+    if rf_win::drives::is_network_path(&p) || !p.is_dir() {
+        return None;
+    }
+    Some(p)
+}
+
 fn launch_window_start(msg: &str, has_browser_window: bool, loc: Location, prefs: &crate::settings::Settings) -> WindowStart {
     if !has_browser_window {
         if msg.trim().is_empty() {
@@ -1487,6 +1505,10 @@ fn launch_window_start(msg: &str, has_browser_window: bool, loc: Location, prefs
         if msg.trim() == WIN_E_ARG && can_restore_win_e_session(prefs) {
             return WindowStart::RestoreAndAdd(loc);
         }
+    }
+    let trimmed = msg.trim();
+    if loc == Location::Home && trimmed != WIN_E_ARG && trimmed != WIN_E_PLACE && startup_folder(prefs).is_some() {
+        return WindowStart::Default;
     }
     WindowStart::At(loc)
 }
@@ -2142,7 +2164,7 @@ impl Workspace {
                 }
                 this.activate(0, window, cx);
             }
-            None => this.open_tab(Location::Home, window, cx),
+            None => this.open_tab(startup_folder(&prefs).map(Location::Path).unwrap_or(Location::Home), window, cx),
         }
         if let Some(loc) = extra_tab {
             this.open_tab(loc, window, cx);
@@ -10927,6 +10949,49 @@ mod launch_tests {
         }
         // places a session can't keep come back as Home
         assert_eq!(super::session_text(&Location::Settings), "");
+    }
+
+    #[test]
+    fn a_new_window_at_home_opens_the_folder_chosen_for_new_tabs() {
+        use super::{WIN_E_ARG, WIN_E_PLACE, WindowStart, launch_window_start, startup_folder};
+        use crate::settings::{NewTabOpens, Settings, StartupPref};
+
+        let dir = std::env::temp_dir().join(format!("rf-startup-folder-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+
+        let mut prefs = Settings::default();
+        prefs.startup = StartupPref::NewTab;
+        prefs.new_tab_opens = NewTabOpens::Folder;
+        prefs.new_tab_folder = dir.to_string_lossy().into_owned();
+        assert_eq!(startup_folder(&prefs), Some(dir.clone()));
+
+        let home_clsid = "shell:::{f874310e-b6b7-47dc-bc84-b9e6b38f5903}";
+        assert_eq!(launch_window_start("", false, Location::Home, &prefs), WindowStart::Default);
+        assert_eq!(launch_window_start("", true, Location::Home, &prefs), WindowStart::Default);
+        assert_eq!(launch_window_start(home_clsid, false, Location::Home, &prefs), WindowStart::Default);
+        assert_eq!(launch_window_start(home_clsid, true, Location::Home, &prefs), WindowStart::Default);
+
+        let this_pc = Location::from_shell_name(WIN_E_PLACE).unwrap();
+        assert_eq!(launch_window_start(WIN_E_ARG, false, this_pc.clone(), &prefs), WindowStart::At(this_pc.clone()));
+        assert_eq!(launch_window_start(WIN_E_ARG, true, this_pc.clone(), &prefs), WindowStart::At(this_pc.clone()));
+        assert_eq!(launch_window_start(WIN_E_PLACE, false, this_pc.clone(), &prefs), WindowStart::At(this_pc.clone()));
+        assert_eq!(launch_window_start(WIN_E_PLACE, true, this_pc.clone(), &prefs), WindowStart::At(this_pc));
+
+        let docs = Location::Path(PathBuf::from(r"C:\Docs"));
+        assert_eq!(launch_window_start(r"C:\Docs", false, docs.clone(), &prefs), WindowStart::At(docs.clone()));
+        assert_eq!(launch_window_start(r"C:\Docs", true, docs.clone(), &prefs), WindowStart::At(docs));
+
+        prefs.new_tab_folder = r"\\nonexistent-server\share".into();
+        assert_eq!(startup_folder(&prefs), None);
+
+        prefs.new_tab_folder = dir.join("does-not-exist").to_string_lossy().into_owned();
+        assert_eq!(startup_folder(&prefs), None);
+
+        prefs.new_tab_folder = dir.to_string_lossy().into_owned();
+        prefs.startup = StartupPref::Continue;
+        assert_eq!(startup_folder(&prefs), None);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
