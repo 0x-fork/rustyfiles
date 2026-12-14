@@ -3410,11 +3410,11 @@ impl FolderView {
                         .map_err(|e| e.to_string()),
                     },
                 };
-                // A network folder refused for want of a sign-in (issue 2294: "Listing error (code 1326)", and nothing asked for a
-                // name and password): Windows' own sign-in window, once, as Explorer does, and the folder is read again.
+                // A network folder refused for want of a sign in (issue 2294 and issue 2587 for an admin share): Windows shows its
+                // own sign in window once as Explorer does and the folder is read again.
                 let r = match r {
                     Err(e)
-                        if !soft && !cancel.load(Ordering::Relaxed) && rf_win::network::sign_in_error(&e) && rf_win::localized::is_network(&path) =>
+                        if !soft && !cancel.load(Ordering::Relaxed) && rf_win::network::sign_in_wanted(&path, &e) && rf_win::localized::is_network(&path) =>
                     {
                         match rf_win::network::sign_in_place(&path) {
                             Some(place) if rf_win::network::sign_in(&place) => rf_win::list_dir(&path, 512, &|| cancel.load(Ordering::Relaxed), &mut |b| {
