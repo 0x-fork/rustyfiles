@@ -1,4 +1,4 @@
-//! Settings > Eklentiler: the add-ons rustyfiles can install (`addons.rs`), each with its version, licence and source, and Install,
+//! Settings > Eklentiler, the store: the add-ons rustyfiles can install (`addons.rs`), each with its version, licence and source, and Install,
 //! Update and Remove. The list is read when the page is first shown (and with "Yeniden dene" after a failure); an install runs on a
 //! thread of its own and says how far it is.
 //!
@@ -13,11 +13,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use gpui_kit::assets::IconName as L;
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::*;
 
 use crate::addons::{self, AddonInfo, Manifest};
-use crate::settings_view::{button, card, card_body_marked, section, shell};
+use crate::settings_view::{button, card};
 use crate::t;
 use crate::theme::Palette;
 
@@ -426,29 +426,317 @@ fn load_extension(info: AddonInfo, exe: std::path::PathBuf, cx: &mut App) {
     .detach();
 }
 
+/// The symbol of an add-on's tile (the page had one picture for all of them).
+fn symbol(id: &str) -> L {
+    match id {
+        "hyperdownload" => L::CloudDownload,
+        "hypertask" => L::Activity,
+        "inalterm" => L::SquareTerminal,
+        _ => L::Package,
+    }
+}
+
+/// A button of a store card. `primary` is the card's one main action (accent filled); the others are quiet. Tab reaches it, and
+/// the focus ring shows where it stands (the plain `button` has none).
+fn action(id: impl Into<ElementId>, p: &Palette, label: impl Into<SharedString>, primary: bool, run: impl Fn(&mut Window, &mut App) + 'static) -> AnyElement {
+    let ring = p.text;
+    let base = div()
+        .id(id)
+        .h(px(32.))
+        .px_4()
+        .flex()
+        .items_center()
+        .justify_center()
+        .whitespace_nowrap()
+        .rounded(crate::theme::RADIUS_SM)
+        .border_1()
+        .text_sm()
+        .cursor_pointer()
+        .tab_index(0)
+        .focus_visible(move |s| s.border_color(ring))
+        .active(|s| s.opacity(0.8));
+    let base = if primary {
+        let accent = p.accent;
+        base.bg(accent).border_color(accent).text_color(p.accent_text).font_weight(FontWeight::MEDIUM).hover(|s| s.opacity(0.9))
+    } else {
+        base.bg(p.hover).border_color(p.border).hover(|s| s.bg(p.pressed))
+    };
+    base.child(label.into()).on_click(move |_, window, cx| run(window, cx)).into_any_element()
+}
+
+/// The small pill of a card: who made it, "Installed", "Experimental".
+pub(crate) fn pill(p: &Palette, icon: Option<L>, text: impl Into<SharedString>, tint: bool) -> AnyElement {
+    let (fg, bg, line) = if tint { (p.accent, p.accent.opacity(0.14), p.accent.opacity(0.0)) } else { (p.text_secondary, p.hover, p.border) };
+    h_flex()
+        .flex_shrink_0()
+        .h(px(20.))
+        .px(px(7.))
+        .gap_1()
+        .items_center()
+        .rounded_full()
+        .border_1()
+        .border_color(line)
+        .bg(bg)
+        .text_size(px(11.))
+        .text_color(fg)
+        .whitespace_nowrap()
+        .children(icon.map(|i| Icon::new(i).size(px(11.)).text_color(fg)))
+        .child(text.into())
+        .into_any_element()
+}
+
+/// The maker's badge: "rustyfiles" (accent) or "Community · author" (neutral).
+pub(crate) fn maker_badge(p: &Palette, maker: addons::Maker, author: Option<&str>) -> AnyElement {
+    match maker {
+        addons::Maker::Rustyfiles => pill(p, Some(L::BadgeCheck), "rustyfiles", true),
+        addons::Maker::Community => {
+            let who = author.map(str::trim).filter(|a| !a.is_empty());
+            let text = match who {
+                Some(a) => format!("{} · {a}", t!("Topluluk")),
+                None => t!("Topluluk").to_string(),
+            };
+            pill(p, Some(L::Users), text, false)
+        }
+    }
+}
+
+/// A store card's frame: it takes the width the grid gives it and the height of the tallest in its row.
+pub(crate) fn tile(p: &Palette) -> Div {
+    v_flex().flex_1().min_w_0().gap_3().p_4().rounded(crate::theme::RADIUS).bg(p.hover).border_1().border_color(p.border)
+}
+
+/// Cards in rows of `cols` of equal width. A row that is not full gets empty places, so the last card keeps the width of the others.
+pub(crate) fn grid(cards: Vec<AnyElement>, cols: usize) -> AnyElement {
+    let cols = cols.max(1);
+    let mut rows = v_flex().w_full().gap_3();
+    let mut it = cards.into_iter().peekable();
+    while it.peek().is_some() {
+        let mut row = h_flex().w_full().gap_3().items_stretch();
+        for n in 0..cols {
+            row = row.child(match it.next() {
+                Some(c) => v_flex().flex_1().min_w_0().child(c).into_any_element(),
+                None => div().id(SharedString::from(format!("grid-gap-{n}"))).flex_1().min_w_0().into_any_element(),
+            });
+        }
+        rows = rows.child(row);
+    }
+    rows.into_any_element()
+}
+
+/// How many cards fit in a row of the Settings pane: two, three when it is wide, one when it is narrow. A pane not measured yet gets two.
+pub(crate) fn columns(cx: &mut App) -> usize {
+    match crate::settings_view::content_width(cx) {
+        w if w <= 0.0 => 2,
+        w if w >= 900.0 => 3,
+        w if w >= 560.0 => 2,
+        _ => 1,
+    }
+}
+
+/// A section's title, with the number of what it holds.
+pub(crate) fn heading(p: &Palette, title: &str, note: Option<String>) -> AnyElement {
+    h_flex()
+        .pt_5()
+        .pb_1()
+        .gap_2()
+        .items_baseline()
+        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(title.to_string()))
+        .children(note.map(|n| div().text_xs().text_color(p.text_secondary).child(n)))
+        .into_any_element()
+}
+
+/// A page's empty, loading or failed state: a symbol, what is the matter, what to do.
+pub(crate) fn notice(p: &Palette, icon: L, title: &str, body: Option<&str>, control: Option<AnyElement>) -> AnyElement {
+    v_flex()
+        .w_full()
+        .items_center()
+        .gap_2()
+        .px_4()
+        .py_6()
+        .rounded(crate::theme::RADIUS)
+        .border_1()
+        .border_color(p.border)
+        .child(Icon::new(icon).size(px(24.)).text_color(p.text_tertiary))
+        .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(p.text).child(title.to_string()))
+        .children(body.map(|b| div().max_w(px(460.)).text_xs().text_center().text_color(p.text_secondary).child(b.to_string())))
+        .children(control.map(|c| div().pt_1().child(c)))
+        .into_any_element()
+}
+
+/// A download's progress: a thin bar under the card's words.
+pub(crate) fn progress_bar(p: &Palette, fraction: Option<f32>) -> AnyElement {
+    let track = div().w_full().h(px(4.)).rounded_full().bg(p.border).overflow_hidden();
+    match fraction {
+        Some(f) => track.child(div().h_full().rounded_full().bg(p.accent).w(relative(f.clamp(0.02, 1.0)))).into_any_element(),
+        // (size not known: a part of the bar stands for the work going on)
+        None => track.child(div().h_full().rounded_full().bg(p.accent).w(relative(0.3))).into_any_element(),
+    }
+}
+
+/// One add-on's card of the store.
+fn addon_card(info: &AddonInfo, p: &Palette, cx: &mut App) -> AnyElement {
+    let id = info.id.clone();
+    let have = addons::installed(&id);
+    let busy = state(cx).busy.get(&id).map(|b| (b.done.load(Ordering::Relaxed), b.total, b.cancel.clone()));
+    let error = state(cx).errors.get(&id).cloned();
+    let available = info.file().is_some();
+    let update = available && have.as_ref().is_some_and(|h| addons::newer(&info.version, &h.version));
+
+    let mut badges = h_flex().gap_1p5().flex_wrap().items_center().child(maker_badge(p, info.maker(), info.author.as_deref()));
+    if info.experimental {
+        badges = badges.child(crate::settings_view::experimental_pill(p));
+    }
+    let head = h_flex()
+        .gap_3()
+        .items_start()
+        .child(
+            div()
+                .flex_shrink_0()
+                .size(px(44.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(crate::theme::RADIUS)
+                .bg(p.accent.opacity(0.14))
+                .child(Icon::new(symbol(&id)).size(px(22.)).text_color(p.accent)),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_1()
+                .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(info.name.clone()))
+                .child(badges),
+        );
+
+    let mut meta = h_flex().gap_x_3().gap_y_1().flex_wrap().items_center().text_xs().text_color(p.text_tertiary);
+    meta = meta.child(format!("v{}", info.version)).child(info.license.clone());
+    if let Some(f) = info.file().filter(|f| f.size > 0) {
+        meta = meta.child(format!("{:.1} MB", f.size as f64 / 1e6));
+    }
+    if !info.source.is_empty() {
+        let source = info.source.clone();
+        meta = meta.child(
+            h_flex()
+                .id(SharedString::from(format!("addon-source-{id}")))
+                .gap_1()
+                .items_center()
+                .text_color(p.accent)
+                .cursor_pointer()
+                .tab_index(0)
+                .hover(|s| s.underline())
+                .child(Icon::new(L::ExternalLink).size(px(11.)).text_color(p.accent))
+                .child(t!("Kaynak kodu"))
+                .on_click(move |_, _, _| open_url(source.clone())),
+        );
+    }
+
+    let mut state_pills = h_flex().gap_1p5().flex_wrap().items_center();
+    if let Some(h) = &have {
+        state_pills = state_pills.child(pill(p, Some(L::CircleCheck), format!("{} {}", t!("Kurulu"), h.version), false));
+    }
+    if update {
+        state_pills = state_pills.child(pill(p, Some(L::ArrowUp), format!("{} {}", t!("Yeni sürüm:"), info.version), true));
+    }
+
+    let footer: AnyElement = match (&busy, &have) {
+        (Some((done, total, cancel)), _) => {
+            let (done, total, cancel) = (*done, *total, cancel.clone());
+            let text = if total > 0 { format!("{} {}%", t!("İndiriliyor"), (done * 100 / total.max(1)).min(100)) } else { format!("{} {:.1} MB", t!("İndiriliyor"), done as f64 / 1e6) };
+            let fraction = (total > 0).then(|| done as f32 / total as f32);
+            v_flex()
+                .gap_2()
+                .child(progress_bar(p, fraction))
+                .child(
+                    h_flex().gap_2().items_center().justify_between().child(div().text_sm().text_color(p.text_secondary).child(text)).child(action(
+                        SharedString::from(format!("addon-cancel-{id}")),
+                        p,
+                        t!("İptal"),
+                        false,
+                        move |_, _| cancel.store(true, Ordering::Relaxed),
+                    )),
+                )
+                .into_any_element()
+        }
+        (None, Some(h)) => {
+            let mut row = h_flex().gap_2().flex_wrap().items_center();
+            // a program of its own (HyperTask): opened from here. It had no other way in (Discord, 2026-12-10: "I don't even know how
+            // to start it"). HyperDownload is not: it runs in the background and its window is the app's Downloads page.
+            let program = (id != crate::hyperdownload::ID).then(|| addons::program(&id)).flatten();
+            let can_open = program.is_some();
+            if let Some(exe) = program {
+                row = row.child(action(SharedString::from(format!("addon-open-{id}")), p, t!("Aç"), !update, move |_, cx| {
+                    // (the add-on takes rustyfiles' theme and language for its first frame: HyperTask's README)
+                    let s = cx.global::<crate::settings::Settings>();
+                    let theme = match s.theme {
+                        crate::settings::ThemePref::System => "system",
+                        crate::settings::ThemePref::Light => "light",
+                        crate::settings::ThemePref::Dark => "dark",
+                        crate::settings::ThemePref::Black => "black",
+                    };
+                    let args = ["--theme".to_string(), theme.to_string(), "--lang".to_string(), s.language.code().to_string()];
+                    let exe = exe.clone();
+                    std::thread::spawn(move || {
+                        if let Err(e) = std::process::Command::new(&exe).args(&args).spawn() {
+                            log::warn!("add-on: could not start {}: {e}", exe.display());
+                        }
+                    });
+                }));
+            }
+            if update {
+                let i = info.clone();
+                row = row.child(action(SharedString::from(format!("addon-update-{id}")), p, t!("Güncelle"), true, move |_, cx| install(i.clone(), cx)));
+            }
+            let _ = (h, can_open);
+            let rid = id.clone();
+            row.child(action(SharedString::from(format!("addon-remove-{id}")), p, t!("Kaldır"), false, move |_, cx| remove(rid.clone(), cx))).into_any_element()
+        }
+        (None, None) if available => {
+            let i = info.clone();
+            h_flex().child(action(SharedString::from(format!("addon-install-{id}")), p, t!("Kur"), true, move |_, cx| install(i.clone(), cx))).into_any_element()
+        }
+        (None, None) => div().text_xs().text_color(p.text_secondary).child(t!("Bu işlemci için henüz bir sürümü yok.")).into_any_element(),
+    };
+
+    tile(p)
+        .child(head)
+        .child(div().flex_1().text_xs().text_color(p.text_secondary).child(description(&id).map(str::to_string).unwrap_or_default()))
+        .child(meta)
+        .children((have.is_some() || update).then_some(state_pills))
+        .children(error.map(|e| div().text_xs().text_color(p.danger).child(e)))
+        .child(footer)
+        .into_any_element()
+}
+
 pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
     if state(cx).manifest.is_none() {
         load(cx);
     }
     let mut out: Vec<AnyElement> = vec![
-        div()
-            .text_sm()
-            .text_color(p.text_secondary)
-            .child(t!("Eklentiler rustyfiles'a ayrı programlar olarak eklenir: yalnızca siz kurunca indirilir, rustyfiles'ın listesindeki parmak iziyle (SHA-256) denetlenir ve istediğiniz zaman kaldırılır."))
+        v_flex()
+            .pb_1()
+            // (the page's title, "Eklenti mağazası", is the Settings shell's own)
+            .child(div().max_w(px(640.)).text_sm().text_color(p.text_secondary).child(t!("Eklentiler rustyfiles'a ayrı programlar olarak eklenir: yalnızca siz kurunca indirilir, rustyfiles'ın listesindeki parmak iziyle (SHA-256) denetlenir ve istediğiniz zaman kaldırılır.")))
             .into_any_element(),
     ];
     let st = state(cx);
     let manifest = match &st.manifest {
         None => {
-            out.push(div().pt_3().text_sm().text_color(p.text_secondary).child(t!("Eklenti listesi okunuyor…")).into_any_element());
+            out.push(notice(p, L::LoaderCircle, t!("Eklenti listesi okunuyor…"), None, None));
             return out;
         }
         Some(Err(e)) => {
             let e = e.clone();
-            out.push(card(p, L::CircleAlert, t!("Eklenti listesi okunamadı"), Some(&e), button("addons-retry", p, t!("Yeniden dene"), |_, cx| {
-                state(cx).manifest = None;
-                load(cx);
-            })));
+            out.push(notice(
+                p,
+                L::CircleAlert,
+                t!("Eklenti listesi okunamadı"),
+                Some(&e),
+                Some(action("addons-retry", p, t!("Yeniden dene"), true, |_, cx| {
+                    state(cx).manifest = None;
+                    load(cx);
+                })),
+            ));
             return out;
         }
         Some(Ok(m)) => m.clone(),
@@ -461,124 +749,30 @@ pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Yeni sürüm çıkınca kendiliğinden kurulur; HyperDownload bir şey indiriyorsa indirme bitene kadar bekler. Kapalıyken yeni sürüm durum çubuğunda haber verilir.")),
         crate::settings_view::switch("addons-auto-update", p, auto, move |_, cx| crate::settings::update(cx, |s| s.addons_auto_update = !auto)),
     ));
-    out.push(section(p, t!("Kullanılabilir")));
+    out.push(heading(p, t!("Eklentiler"), (!manifest.addons.is_empty()).then(|| manifest.addons.len().to_string())));
     if manifest.addons.is_empty() {
-        out.push(div().text_sm().text_color(p.text_secondary).child(t!("Şu an kurulabilecek bir eklenti yok.")).into_any_element());
+        out.push(notice(p, L::Package, t!("Şu an kurulabilecek bir eklenti yok."), Some(t!("Yeni eklentiler çıkınca burada görünür.")), None));
     }
-    for info in manifest.addons {
-        let id = info.id.clone();
-        let have = addons::installed(&id);
-        let busy = state(cx).busy.get(&id).map(|b| (b.done.load(Ordering::Relaxed), b.total, b.cancel.clone()));
-        let error = state(cx).errors.get(&id).cloned();
-        let available = info.file().is_some();
-        let mut facts = Vec::new();
-        match &have {
-            Some(h) => facts.push(format!("{} {}", t!("Kurulu:"), h.version)),
-            None => facts.push(format!("{} {}", t!("Sürüm:"), info.version)),
-        }
-        if let Some(h) = &have
-            && addons::newer(&info.version, &h.version)
-        {
-            facts.push(format!("{} {}", t!("Yeni sürüm:"), info.version));
-        }
-        facts.push(info.license.clone());
-        if let Some(f) = info.file().filter(|f| f.size > 0) {
-            facts.push(format!("{:.1} MB", f.size as f64 / 1e6));
-        }
-        let mut desc = description(&id).map(str::to_string).unwrap_or_default();
-        if !desc.is_empty() {
-            desc.push('\n');
-        }
-        desc.push_str(&facts.join(" · "));
-        if let Some(e) = &error {
-            desc.push('\n');
-            desc.push_str(e);
-        }
-        if !available {
-            desc.push('\n');
-            desc.push_str(t!("Bu işlemci için henüz bir sürümü yok."));
-        }
-        let control: AnyElement = match (busy, &have) {
-            (Some((done, total, cancel)), _) => {
-                let text = if total > 0 { format!("{} {}%", t!("İndiriliyor"), (done * 100 / total.max(1)).min(100)) } else { format!("{} {:.1} MB", t!("İndiriliyor"), done as f64 / 1e6) };
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(div().text_sm().text_color(p.text_secondary).child(text))
-                    .child(button(SharedString::from(format!("addon-cancel-{id}")), p, t!("İptal"), move |_, _| cancel.store(true, Ordering::Relaxed)))
-                    .into_any_element()
-            }
-            (None, Some(h)) => {
-                let mut row = h_flex().gap_2();
-                // a program of its own (HyperTask): opened from here. It had no other way in (Discord, 2026-12-10: "I don't even know how
-                // to start it"). HyperDownload is not: it runs in the background and its window is the app's Downloads page.
-                if id != crate::hyperdownload::ID
-                    && let Some(exe) = addons::program(&id)
-                {
-                    row = row.child(button(SharedString::from(format!("addon-open-{id}")), p, t!("Aç"), move |_, cx| {
-                        // (the add-on takes rustyfiles' theme and language for its first frame: HyperTask's README)
-                        let s = cx.global::<crate::settings::Settings>();
-                        let theme = match s.theme {
-                            crate::settings::ThemePref::System => "system",
-                            crate::settings::ThemePref::Light => "light",
-                            crate::settings::ThemePref::Dark => "dark",
-                            crate::settings::ThemePref::Black => "black",
-                        };
-                        let args = ["--theme".to_string(), theme.to_string(), "--lang".to_string(), s.language.code().to_string()];
-                        let exe = exe.clone();
-                        std::thread::spawn(move || {
-                            if let Err(e) = std::process::Command::new(&exe).args(&args).spawn() {
-                                log::warn!("add-on: could not start {}: {e}", exe.display());
-                            }
-                        });
-                    }));
-                }
-                if available && addons::newer(&info.version, &h.version) {
-                    let i = info.clone();
-                    row = row.child(button(SharedString::from(format!("addon-update-{id}")), p, t!("Güncelle"), move |_, cx| install(i.clone(), cx)));
-                }
-                let rid = id.clone();
-                row.child(button(SharedString::from(format!("addon-remove-{id}")), p, t!("Kaldır"), move |_, cx| remove(rid.clone(), cx))).into_any_element()
-            }
-            (None, None) if available => {
-                let i = info.clone();
-                button(SharedString::from(format!("addon-install-{id}")), p, t!("Kur"), move |_, cx| install(i.clone(), cx))
-            }
-            (None, None) => div().into_any_element(),
-        };
-        out.push(
-            shell(p)
-                .child(card_body_marked(p, L::Download, info.name.clone().into(), info.experimental, Some(desc.into()), Some(control)))
-                .into_any_element(),
-        );
-        if id == crate::hyperdownload::ID && have.is_some() {
-            out.push(download_folder_card(p, cx));
-            let own = cx.global::<crate::settings::Settings>().hd_own_window;
-            out.push(card(
-                p,
-                L::PictureInPicture2,
-                t!("İndirilenler ayrı pencerede açılsın"),
-                Some(t!("Kenar çubuğundaki HyperDownload satırı, sayfayı sekme yerine kendi penceresinde açar")),
-                crate::settings_view::switch("hd-own-window", p, own, move |_, cx| crate::settings::update(cx, |s| s.hd_own_window = !own)),
-            ));
-            out.extend(extension_card(&info, p, cx));
-        }
-        let source = info.source.clone();
-        if !source.is_empty() {
-            out.push(
-                div()
-                    .id(SharedString::from(format!("addon-source-{id}")))
-                    .pl_4()
-                    .pt_1()
-                    .text_xs()
-                    .text_color(p.accent)
-                    .cursor_pointer()
-                    .hover(|s| s.underline())
-                    .child(format!("{} {}", t!("Kaynak kodu:"), source))
-                    .on_click(move |_, _, _| open_url(source.clone()))
-                    .into_any_element(),
-            );
-        }
+    let cols = columns(cx);
+    let cards: Vec<AnyElement> = manifest.addons.iter().map(|info| addon_card(info, p, cx)).collect();
+    if !cards.is_empty() {
+        out.push(grid(cards, cols));
+    }
+    // what belongs to an installed HyperDownload: below the grid, where the settings of an add-on are
+    if let Some(info) = manifest.addons.iter().find(|i| i.id == crate::hyperdownload::ID)
+        && addons::installed(&info.id).is_some()
+    {
+        out.push(heading(p, t!("HyperDownload ayarları"), None));
+        out.push(download_folder_card(p, cx));
+        let own = cx.global::<crate::settings::Settings>().hd_own_window;
+        out.push(card(
+            p,
+            L::PictureInPicture2,
+            t!("İndirilenler ayrı pencerede açılsın"),
+            Some(t!("Kenar çubuğundaki HyperDownload satırı, sayfayı sekme yerine kendi penceresinde açar")),
+            crate::settings_view::switch("hd-own-window", p, own, move |_, cx| crate::settings::update(cx, |s| s.hd_own_window = !own)),
+        ));
+        out.extend(extension_card(info, p, cx));
     }
     let _ = v_flex;
     out

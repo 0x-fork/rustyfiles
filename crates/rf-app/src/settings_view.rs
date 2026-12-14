@@ -57,7 +57,7 @@ const PAGES: [(Page, L, &str); 17] = [
     (Page::Look, L::Eye, "DirectLook"),
     (Page::Search, L::Search, "HyperSearch"),
     (Page::Ferry, L::Send, "Ferry"),
-    (Page::Addons, L::Package, "Eklentiler"),
+    (Page::Addons, L::Package, "Eklenti mağazası"),
     (Page::Advanced, L::Wrench, "Gelişmiş"),
     (Page::Speed, L::Gauge, "Hız testi"),
     (Page::Organizer, L::WandSparkles, "Dosya düzenleyici"),
@@ -118,6 +118,13 @@ fn ui(cx: &mut App) -> &mut Ui {
         cx.set_global(Ui { at: Place::sub(Sub::GeneralLanguage), query_now: String::new(), result_for: None, open: HashSet::new(), search: None, hg_focus: Vec::new(), pane_w: 0.0 });
     }
     cx.global_mut::<Ui>()
+}
+
+/// How wide the settings of the page shown are (the pane without the list of pages), logical px; 0 before the first paint. The store
+/// page chooses how many cards go in a row by it.
+pub(crate) fn content_width(cx: &mut App) -> f32 {
+    let w = ui(cx).pane_w;
+    if w <= 0.0 { 0.0 } else { w - if nav_is_strip(w) { NAV_STRIP_W } else { NAV_W } - 44.0 }
 }
 
 /// A setting found while every page is built for the search: its texts and where it is.
