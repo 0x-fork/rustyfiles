@@ -797,6 +797,10 @@ fn watch_once(serial: u64, cx: &mut App) -> bool {
     let Some(p) = cx.try_global::<PanelHost>() else { return false };
     let Some(open) = p.open.filter(|_| p.serial == serial) else { return false };
     let Some(slot) = p.slot(open) else { return false };
+    if crate::snip::active(cx) {
+        cx.global_mut::<PanelHost>().mouse_was_down = geo::any_button_down();
+        return true;
+    }
     let (hwnd, kind, slot_window) = (slot.hwnd, slot.kind, slot.window);
     let (rect, opened_at, been_front, was_down) = (p.rect, p.opened_at, p.been_front, p.mouse_was_down);
     // (a panel that grows is "on" where its glass is now, not where it will be: a click on the desktop above the half-grown glass is outside)
