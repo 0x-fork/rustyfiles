@@ -125,6 +125,8 @@ pub(crate) enum Control {
     Calendar(fn(&Settings) -> &str, fn(&mut Settings, String)),
     /// A number from a short list (a dropdown): the islands' corner radius, the previews' size (issue 463).
     Pick(fn(&Settings) -> u8, fn(&mut Settings, u8), fn() -> Vec<(u8, String)>),
+    /// Custom image path for the dock's Start button (Browse + Reset).
+    StartIcon(fn(&Settings) -> &str, fn(&mut Settings, String)),
 }
 
 /// How an entry is drawn with the current settings.
@@ -606,6 +608,16 @@ pub(crate) fn entries() -> Vec<Entry> {
             Control::Switch(|s| s.dock_own_start, |s, v| s.dock_own_start = v),
         ),
         e(
+            "dock-start-icon",
+            "dock_start_icon",
+            Left,
+            dock,
+            L::Image,
+            t!("Başlat düğmesi simgesi"),
+            Some(t!("Dock'taki Başlat düğmesi için özel bir resim seçin (PNG, SVG, ICO, JPG, WebP). Varsayılan 4 kareli logoya dönmek için sıfırlayın.")),
+            Control::StartIcon(|s| s.dock_start_icon.as_str(), |s, v| s.dock_start_icon = v),
+        ),
+        e(
             "dock-start-main-only",
             "dock_start_main_only",
             Left,
@@ -1000,6 +1012,15 @@ fn row(p: &Palette, s: &Settings, e: &Entry, slider: Option<AnyElement>) -> AnyE
         Control::City(get, _) => Some(city_line(get(s))),
         Control::Apps(get, _) => Some(get(s).trim().to_string()).filter(|v| !v.is_empty()),
         Control::Calendar(get, _) => Some(if get(s).trim().is_empty() { t!("Ayarlanmadı: takvimde etkinlik gösterilmez") } else { t!("Ayarlandı: etkinlikleri saatin panelinde") }.to_string()),
+        Control::StartIcon(get, _) => {
+            let p = get(s).trim();
+            if p.is_empty() {
+                e.desc.map(str::to_string)
+            } else {
+                let name = std::path::Path::new(p).file_name().and_then(|n| n.to_str()).unwrap_or(p);
+                Some(format!("{name} ({p})"))
+            }
+        }
         _ => e.desc.map(str::to_string),
     };
     let is_slider = matches!(e.control, Control::Size(..) | Control::Opacity(..));
@@ -1223,7 +1244,32 @@ fn live_control(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
             Some(t!("Google Takvim'de: takvimin ayarları › \"iCal biçimindeki gizli adres\". Outlook ve Apple takvimlerinin yayımlanmış bağlantıları da olur. Etkinlikler yalnızca okunur, oturum açılmaz; adres bu bilgisayarda kalır.").to_string()),
             "https://calendar.google.com/calendar/ical/…/basic.ics".to_string(),
         ),
+        Control::StartIcon(get, set) => {
+            let has = !get(s).trim().is_empty();
+            h_flex()
+                .gap_2()
+                .child(button(e.id, p, t!("Gözat"), move |_, cx| pick_start_icon(cx, set)))
+                .children(has.then(|| button("dock-start-icon-reset", p, t!("Sıfırla"), move |_, cx| settings::update(cx, |s| set(s, String::new())))))
+                .into_any_element()
+        }
     }
+}
+
+fn pick_start_icon(cx: &mut App, set: fn(&mut Settings, String)) {
+    let (tx, rx) = futures::channel::oneshot::channel::<Option<std::path::PathBuf>>();
+    let title = t!("Başlat düğmesi simgesi").to_string();
+    let filter_label = t!("Simge dosyaları").to_string();
+    rf_win::sta::run(move |owner| {
+        use rf_win::dialogs::{Pick, pick};
+        let filters = [(filter_label.as_str(), "*.png;*.svg;*.ico;*.jpg;*.jpeg;*.webp;*.bmp;*.gif")];
+        let r = pick(owner, &title, Pick::File { filters: &filters });
+        let _ = tx.send(r);
+    });
+    cx.spawn(async move |cx| {
+        let Ok(Some(path)) = rx.await else { return };
+        let _ = cx.update(|cx| settings::update(cx, |s| set(s, path.display().to_string())));
+    })
+    .detach();
 }
 
 /// A text setting asked for in a window of its own: the button opens the window with the current text, "Kaydet" writes the text
@@ -1292,7 +1338,7 @@ fn inert_control(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
         Control::Pick(get, _, choices) => label(choices().into_iter().find(|(v, _)| *v == get(s)).map(|(_, l)| l).unwrap_or_else(|| get(s).to_string())),
         Control::AppsWhere(get, _) => label(apps_where_choices().into_iter().find(|(v, _)| *v == get(s)).map(|(_, l)| l).unwrap_or_default()),
         Control::Search(get, _) => label(search_choices().into_iter().find(|(v, _)| *v == get(s)).map(|(_, l)| l).unwrap_or_default()),
-        Control::City(..) | Control::Apps(..) | Control::Calendar(..) => v_flex().into_any_element(),
+        Control::City(..) | Control::Apps(..) | Control::Calendar(..) | Control::StartIcon(..) => v_flex().into_any_element(),
     }
 }
 
@@ -1425,7 +1471,7 @@ mod tests {
         // the sections hold what the page promises
         let ids = |sec: Section| g.iter().find(|(s, _)| *s == sec).map(|(_, v)| v.iter().map(|e| e.field).collect::<Vec<_>>()).unwrap();
         assert_eq!(ids(Section::General), ["dock_enabled", "dock_reserve", "dock_backdrop_always", "dock_maximized_backdrop", "dock_backdrop_hide_maximized", "shell_taskbar_fully_hidden", "dock_minimize_flight", "dock_position", "dock_size", "dock_side_tall", "dock_autohide", "dock_autohide_windows", "dock_autohide_delay", "dock_autohide_slide", "dock_reveal_delay", "dock_fullscreen_ignored_apps", "dock_opaque", "dock_opacity", "dock_adaptive_tone", "dock_performance", "dock_show_desktop", "dock_gap_menu", "dock_hypertask", "dock_tray_compact", "dock_pins_left", "dock_apps_left", "dock_left_centre", "dock_left_centre_space", "dock_labels", "dock_tray_two_rows", "dock_all_monitors", "dock_magnify", "dock_lively", "dock_lock_icons", "dock_corner_radius", "dock_preview_size", "dock_scroll_volume", "dock_switcher_hover_selects", "dock_switcher_glass", "dock_start_grow"]);
-        assert_eq!(ids(Section::Left), ["dock_own_start", "dock_start_main_only", "dock_start_recommended", "dock_search", "dock_search_hypersearch", "dock_win_search", "dock_weather_city"]);
+        assert_eq!(ids(Section::Left), ["dock_own_start", "dock_start_icon", "dock_start_main_only", "dock_start_recommended", "dock_search", "dock_search_hypersearch", "dock_win_search", "dock_weather_city"]);
         assert_eq!(ids(Section::Middle), ["dock_hyperisland", "dock_hover_previews", "dock_preview_middle_close", "dock_app_menu", "dock_thin_when_maximized", "dock_compact_when_thin", "dock_window_titles", "dock_apps_where", "dock_hide_recycle_bin", "dock_hide_downloads", "dock_running_divider", "dock_app_badges", "dock_ignored_apps"]);
         assert_eq!(ids(Section::Right), ["dock_own_control_centre", "dock_volume_preview_sound", "dock_volume_mixer", "dock_own_calendar", "dock_calendar_url", "dock_own_notifications", "dock_battery_level", "dock_clock_seconds", "dock_language_hint"]);
     }
@@ -1510,6 +1556,10 @@ mod tests {
             Control::Calendar(get, set) => {
                 assert_ne!(get(s), "https://example.com/c.ics");
                 set(s, "https://example.com/c.ics".to_string());
+            }
+            Control::StartIcon(get, set) => {
+                assert_ne!(get(s), "custom.png");
+                set(s, "custom.png".to_string());
             }
         }
     }
