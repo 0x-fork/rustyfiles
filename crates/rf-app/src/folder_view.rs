@@ -4988,7 +4988,7 @@ impl FolderView {
             window.request_animation_frame();
         }
         let ext = ExtDisplay::from_settings(cx.global::<crate::settings::Settings>());
-        let widths = self.list_column_widths(rows, ext, window);
+        let widths = self.list_column_widths(rows, ext, list_chrome(cx), window);
         let mut x = LIST_PAD_LEFT;
         self.list_cols = widths
             .iter()
@@ -5073,7 +5073,7 @@ impl FolderView {
     /// within limits, as Explorer's List is (issue 170: "each column could size to its contents"). A folder of more than
     /// `LIST_MEASURE_MOST` items has columns of one width: measuring every name would hold the window up. The widths are kept for
     /// the same names in the same order, rows per column, extension setting and text size.
-    fn list_column_widths(&mut self, rows: usize, ext: ExtDisplay, window: &mut Window) -> Vec<f32> {
+    fn list_column_widths(&mut self, rows: usize, ext: ExtDisplay, chrome: f32, window: &mut Window) -> Vec<f32> {
         let count = self.visible.len();
         let cols = count.div_ceil(rows.max(1));
         if count > LIST_MEASURE_MOST {
@@ -5083,7 +5083,7 @@ impl FolderView {
         let key = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            (self.entries_gen, rows, ext, f32::from(font_px).to_bits(), &self.visible).hash(&mut h);
+            (self.entries_gen, rows, ext, f32::from(font_px).to_bits(), chrome.to_bits(), &self.visible).hash(&mut h);
             self.renamed.as_ref().map(|(a, b)| (a.to_string(), b.to_string())).hash(&mut h);
             h.finish()
         };
@@ -5103,7 +5103,7 @@ impl FolderView {
                 most = most.max(f32::from(w));
             }
             // icon 20, the gaps and padding around it and the name, and a little air
-            widths.push((most + LIST_CELL_CHROME).clamp(LIST_COL_MIN, LIST_COL_MAX));
+            widths.push((most + chrome).clamp(LIST_COL_MIN, LIST_COL_MAX));
         }
         self.list_widths = Some((key, widths.clone()));
         widths
@@ -5111,17 +5111,17 @@ impl FolderView {
 
     /// The width of every item of the List filled row by row, from the Size slider (issue 797: "names are truncated after only a few
     /// characters"): one of [`LIST_WIDTHS`], or at the last stop the longest name's, as wide as the view allows.
-    fn list_cell_width(&mut self, room: f32, ext: ExtDisplay, window: &mut Window) -> f32 {
+    fn list_cell_width(&mut self, room: f32, ext: ExtDisplay, chrome: f32, window: &mut Window) -> f32 {
         match LIST_WIDTHS.get(self.list_size as usize) {
             Some(&w) => w,
-            None => self.list_fit_width(ext, window).min(room.max(LIST_COL_MIN)),
+            None => self.list_fit_width(ext, chrome, window).min(room.max(LIST_COL_MIN)),
         }
     }
 
     /// The longest name of the folder as the List draws it, with the icon and the padding around it. Kept until the folder, the
     /// names or the text size change; a folder of more than `LIST_MEASURE_MOST` items gets the widest column of the List instead,
     /// as `list_column_widths` does.
-    fn list_fit_width(&mut self, ext: ExtDisplay, window: &mut Window) -> f32 {
+    fn list_fit_width(&mut self, ext: ExtDisplay, chrome: f32, window: &mut Window) -> f32 {
         if self.visible.len() > LIST_MEASURE_MOST {
             return LIST_COL_MAX;
         }
@@ -5129,7 +5129,7 @@ impl FolderView {
         let key = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            (self.entries_gen, ext, f32::from(font_px).to_bits(), &self.visible).hash(&mut h);
+            (self.entries_gen, ext, f32::from(font_px).to_bits(), chrome.to_bits(), &self.visible).hash(&mut h);
             self.renamed.as_ref().map(|(a, b)| (a.to_string(), b.to_string())).hash(&mut h);
             h.finish()
         };
@@ -5145,7 +5145,7 @@ impl FolderView {
             let w = window.text_system().layout_line(&name, font_px, &[style.to_run(name.len())], None).width;
             most = most.max(f32::from(w));
         }
-        let w = (most + LIST_CELL_CHROME).max(LIST_COL_MIN);
+        let w = (most + chrome).max(LIST_COL_MIN);
         self.list_fit = Some((key, w));
         w
     }
@@ -8935,7 +8935,7 @@ impl FolderView {
                 let s = cx.global::<crate::settings::Settings>();
                 let (size, ext) = (s.list_item_width.min(LIST_WIDTHS.len() as u8), ExtDisplay::from_settings(s));
                 self.list_size = size;
-                self.list_tile_w = self.list_cell_width(f32::from(avail), ext, window);
+                self.list_tile_w = self.list_cell_width(f32::from(avail), ext, list_chrome(cx), window);
             }
             let cols = ((avail / (self.grid_tile_w() + GRID_GAP)).floor() as usize).max(1);
             self.grid_cols = cols;
@@ -10630,6 +10630,11 @@ const LIST_COL_MIN: f32 = 140.;
 const LIST_COL_MAX: f32 = 460.;
 const LIST_CELL_CHROME: f32 = 8. + 20. + 8. + 8. + 12.;
 const LIST_MEASURE_MOST: usize = 4000;
+/// What a List cell adds to its name: with "Show checkboxes when selecting items" on, the checkbox (16) and its gap (8) stand ahead
+/// of the icon, so a width measured without them cut every name by about three letters (issue 797).
+fn list_chrome(cx: &App) -> f32 {
+    LIST_CELL_CHROME + if cx.global::<crate::settings::Settings>().show_checkboxes { 16. + 8. } else { 0. }
+}
 /// The List's item widths at the Size slider's stops (the second, 240, is the width it always had); the stop after the last is "as
 /// wide as the longest name" (issue 797).
 const LIST_WIDTHS: [f32; 4] = [180., 240., 320., 420.];
