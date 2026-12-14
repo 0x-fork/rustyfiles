@@ -7648,6 +7648,18 @@ impl FolderView {
         }
     }
 
+    fn on_background_right_down(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        crate::hover_tip::press(cx);
+        self.hover_pick = None;
+        self.right_press = None;
+        window.focus(&self.focus, cx);
+        self.selected.clear();
+        self.focus_walk = false;
+        cx.notify();
+        self.show_context_menu(true, window, cx);
+    }
+
     /// `at`: where the press was, when the list follows the button (a drag, or the menu on the release); `None` opens the menu now.
     fn on_row_right_down(&mut self, vi: usize, at: Option<Point<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
@@ -8825,6 +8837,7 @@ impl FolderView {
                 .on_mouse_down(MouseButton::Middle, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.middle_open(vi, ev.modifiers.shift, ev.position, cx)))
                 .child(
                     h_flex()
+                        .h_full()
                         .map(|d| match name_w {
                             Some(w) => d.w(px(w)).flex_shrink_0(),
                             None => d.flex_1().min_w(px(180.)),
@@ -8852,7 +8865,18 @@ impl FolderView {
                         .children(compare_marks.as_ref().and_then(|m| self.compare_mark_of(m, ei)).map(|m| compare::badge(m, vi)))
                         // (not while the rename box is there: it took half the column with the box, which then showed only part
                         // of the name and scrolled it, issue 449)
-                        .when(!renaming_row, |d| d.child(div().flex_1()))
+                        // Right-clicking the blank space to the right of the name opens the folder's background menu, like File Explorer (issue 2553).
+                        .when(!renaming_row, |d| {
+                            d.child(
+                                div()
+                                    .flex_1()
+                                    .h_full()
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(|this, _: &MouseDownEvent, window, cx| this.on_background_right_down(window, cx)),
+                                    ),
+                            )
+                        })
                         .children(cloud_badge),
                 )
                 // the columns after Name: clipped to what the pane shows and scrolled sideways together (issues 342, 372)
@@ -9110,12 +9134,7 @@ impl FolderView {
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                            this.hover_pick = None;
-                            window.focus(&this.focus, cx);
-                            this.selected.clear();
-                            this.focus_walk = false;
-                            cx.notify();
-                            this.show_context_menu(true, window, cx);
+                            this.on_background_right_down(window, cx);
                         }),
                     )
                     .on_mouse_up(
