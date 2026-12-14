@@ -1286,6 +1286,14 @@ pub struct Settings {
     pub select_on_hover: bool,
     /// Each tab as wide as its name (within the usual limits) instead of all tabs equally wide. Issue 119.
     pub tabs_fit_names: bool,
+    /// The tabs stand in a column down the left of the window instead of a strip across the top, as browsers' vertical tabs
+    /// (issue 1790). Off by default.
+    pub vertical_tabs: bool,
+    /// How wide that column is while it is out (issue 1790): its edge is dragged, and the width is kept here (200 px by
+    /// default). A collapsed column is `VTAB_COLLAPSED_W` wide whatever this says.
+    pub vertical_tabs_width: f32,
+    /// The column at the left is collapsed to a narrow strip of icons, as a browser's vertical tabs (issue 1790). Off by default.
+    pub vertical_tabs_collapsed: bool,
     /// The List layout fills each column from top to bottom and scrolls sideways, as Explorer's List does (issue 170).
     pub list_columns_first: bool,
     /// How wide each item of the List (filled row by row) is: a stop of the Size slider, `folder_view::LIST_WIDTHS` and then "as wide
@@ -1997,6 +2005,9 @@ impl Default for Settings {
             rename_several_in_place: false,
             select_on_hover: false,
             tabs_fit_names: false,
+            vertical_tabs: false,
+            vertical_tabs_width: 200.0,
+            vertical_tabs_collapsed: false,
             list_columns_first: false,
             list_item_width: 1,
             ctrl_wheel_layouts: false,
@@ -3879,6 +3890,21 @@ dock_own_notifications = 3
         let parsed = Settings::parse_lenient(&text).unwrap();
         assert!(!parsed.ctrl_number_tabs);
         assert!(!parsed.ctrl_9_last_tab);
+    }
+
+    #[test]
+    fn vertical_tabs_default_off_and_round_trip() {
+        assert!(!Settings::default().vertical_tabs);
+        assert_eq!(Settings::default().vertical_tabs_width, 200.0);
+        assert!(!Settings::default().vertical_tabs_collapsed);
+        assert!(!Settings::parse_lenient("theme = \"dark\"\n").unwrap().vertical_tabs);
+
+        let custom = Settings { vertical_tabs: true, vertical_tabs_width: 240.0, vertical_tabs_collapsed: true, ..Default::default() };
+        let text = toml::to_string_pretty(&custom).unwrap();
+        let parsed = Settings::parse_lenient(&text).unwrap();
+        assert!(parsed.vertical_tabs);
+        assert_eq!(parsed.vertical_tabs_width, 240.0);
+        assert!(parsed.vertical_tabs_collapsed);
     }
 
     #[test]

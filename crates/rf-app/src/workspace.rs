@@ -764,6 +764,9 @@ pub struct Workspace {
     sidebar_edge: i8,
     _sidebar_edge_task: Option<Task<()>>,
     tab_scrolled_to: Option<usize>,
+    /// Whether the last frame drew the tabs in the column at the left (issue 1790): a change of it starts the other strip at
+    /// the top of its own list.
+    tabs_vertical: bool,
     /// Last rendered width (logical px) of each tab in `self.tabs`, used for accurate cross-window tab-bar snapping.
     tab_widths: Vec<f32>,
     /// True while a tab dragged from another RustyFiles window is hovering over this window's body.
@@ -2028,6 +2031,7 @@ impl Workspace {
             sidebar_edge: 0,
             _sidebar_edge_task: None,
             tab_scrolled_to: None,
+            tabs_vertical: false,
             tab_widths: Vec::new(),
             ext_tab_drag_over: false,
             tab_anim: None,
@@ -4002,30 +4006,9 @@ impl Workspace {
         crate::fluent_menu::is_open(cx) || crate::flyout::is_open(cx) || self.ops.read(cx).open
     }
 
-    fn render_titlebar(&mut self, p: &Palette, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// The strip of tabs across the title bar (issue 1790: not built while the tabs stand in the column at the left).
+    fn render_top_tab_strip(&mut self, p: &Palette, window: &Window, cx: &mut Context<Self>) -> (AnyElement, AnyElement) {
         let popups_open = self.popups_open(cx);
-        // the saved session this window holds, at the far left of the tabs
-        let session_label = self.session_name.clone().filter(|n| cx.global::<crate::settings::Settings>().saved_sessions.iter().any(|s| &s.name == n)).map(|name| {
-            h_flex()
-                .id("session-name")
-                .flex_shrink_0()
-                .max_w(px(180.))
-                .h(px(26.))
-                .mb(px(3.))
-                .ml_1()
-                .px_2()
-                .gap_1p5()
-                .items_center()
-                .rounded(theme::RADIUS_SM)
-                .bg(p.hover)
-                .border_1()
-                .border_color(p.border)
-                .text_xs()
-                .text_color(p.text_secondary)
-                .when(!popups_open, |d| d.tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(t!("Kayıtlı oturum")).build(w, cx)))
-                .child(Icon::new(L::Layers).size(px(13.)).text_color(p.accent))
-                .child(div().min_w_0().truncate().child(name))
-        });
         let mut tabs = h_flex()
             .id("tabs")
             // (a screen reader reads the strip as a tab list, its tabs as tabs, the active one selected)
@@ -4478,6 +4461,49 @@ impl Workspace {
             }
             None => new_tab.into_any_element(),
         };
+        (tabs.into_any_element(), new_tab)
+    }
+
+    fn render_titlebar(&mut self, p: &Palette, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let popups_open = self.popups_open(cx);
+        // the saved session this window holds, at the far left of the tabs
+        let session_label = self.session_name.clone().filter(|n| cx.global::<crate::settings::Settings>().saved_sessions.iter().any(|s| &s.name == n)).map(|name| {
+            h_flex()
+                .id("session-name")
+                .flex_shrink_0()
+                .max_w(px(180.))
+                .h(px(26.))
+                .mb(px(3.))
+                .ml_1()
+                .px_2()
+                .gap_1p5()
+                .items_center()
+                .rounded(theme::RADIUS_SM)
+                .bg(p.hover)
+                .border_1()
+                .border_color(p.border)
+                .text_xs()
+                .text_color(p.text_secondary)
+                .when(!popups_open, |d| d.tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(t!("Kayıtlı oturum")).build(w, cx)))
+                .child(Icon::new(L::Layers).size(px(13.)).text_color(p.accent))
+                .child(div().min_w_0().truncate().child(name))
+        });
+
+        // The tabs at the top are not built while they stand in the column at the left (issue 1790): its own column is drawn
+        // beside the toolbar and the file list, and nothing of the strip claims the glass lenses.
+        let vertical_tabs = cx.global::<crate::settings::Settings>().vertical_tabs && self.compact.is_none() && self.picker.is_none();
+        let vtab_w = if vertical_tabs {
+            let s = cx.global::<crate::settings::Settings>();
+            vertical_tabs_width(s.vertical_tabs_width, s.vertical_tabs_collapsed)
+        } else {
+            0.
+        };
+        let (tabs, new_tab): (Option<AnyElement>, Option<AnyElement>) = if vertical_tabs {
+            (None, None)
+        } else {
+            let (tabs, plus) = self.render_top_tab_strip(p, window, cx);
+            (Some(tabs), Some(plus))
+        };
 
         TitleBar::new()
             .h(theme::titlebar_h())
@@ -4488,7 +4514,7 @@ impl Workspace {
                     .h_full()
                     // explicit width: the component's title bar never shrinks its content, so
                     // many tabs would push the window buttons off-screen (min/max/close ~140 px)
-                    .w(px((self.viewport_w - 150.).max(200.)))
+                    .w(px((self.viewport_w - vtab_w - 150.).max(200.)))
                     .min_w_0()
                     .overflow_hidden()
                     .items_end()
@@ -4516,9 +4542,348 @@ impl Workspace {
                         ),
                     )
                     .children(session_label)
-                    .child(tabs)
-                    .child(new_tab),
+                    .children(tabs)
+                    .children(new_tab),
             )
+    }
+
+    /// The tabs in a column down the left of the window (issue 1790, "vertical tabs"), as browsers' vertical tabs: a header with
+    /// the tab search and the collapse button, the "+" that opens a tab, then the tabs, each a row of the column's width. Its
+    /// edge is dragged to widen it; collapsed, it is a narrow strip of icons.
+    fn render_vertical_tabs(&mut self, p: &Palette, _window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let popups_open = self.popups_open(cx);
+        let (setting_w, collapsed) = {
+            let s = cx.global::<crate::settings::Settings>();
+            (s.vertical_tabs_width, s.vertical_tabs_collapsed)
+        };
+        let width = vertical_tabs_width(setting_w, collapsed);
+        self.tab_lens = false;
+        if self.tab_scrolled_to != Some(self.active) {
+            // only when the active tab changes, so manual scrolling is not fought every frame
+            self.tab_scrolled_to = Some(self.active);
+            self.tab_scroll.scroll_to_item(self.active);
+        }
+        let hints = tab_hints(&self.tabs.iter().map(|t| t.view().read(cx).location().path().map(Path::to_path_buf)).collect::<Vec<_>>());
+        // pinned tabs stand first, and a line keeps them apart from the others, as on the strip at the top
+        let pinned_n = self.tabs.iter().filter(|t| t.pinned).count();
+        let mut list = v_flex()
+            .id("vtab-list")
+            .flex_1()
+            .min_h_0()
+            .px_1()
+            .pb_1()
+            .gap_1()
+            .overflow_y_scroll()
+            .track_scroll(&self.tab_scroll);
+        for i in 0..self.tabs.len() {
+            if i == pinned_n && pinned_n > 0 && pinned_n < self.tabs.len() {
+                list = list.child(div().flex_shrink_0().h(px(1.)).mx_1().my_1().bg(p.divider));
+            }
+            list = list.child(self.vertical_tab(i, width - 8., collapsed, hints.get(i).cloned().flatten(), popups_open, p, cx));
+        }
+        let icon_button = |id: &'static str, icon: L, label: &'static str| {
+            div()
+                .id(id)
+                .role(Role::Button)
+                .aria_label(label)
+                .flex_shrink_0()
+                .size(px(22.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(theme::RADIUS_SM)
+                .text_color(p.text_secondary)
+                .hover(|s| s.bg(p.hover))
+                .when(!popups_open, |d| d.tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(label).build(w, cx)))
+                .child(Icon::new(icon).size(px(14.)))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        };
+        let search = icon_button("vtab-search", L::Search, t!("Sekmelerde ara"))
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_palette(crate::command_palette::PaletteMode::Tabs, window, cx)));
+        let collapse = icon_button(
+            "vtab-collapse",
+            if collapsed { L::PanelLeftOpen } else { L::PanelLeftClose },
+            if collapsed { t!("Sekme sütununu aç") } else { t!("Sekme sütununu daralt") },
+        )
+        .on_click(cx.listener(move |_, _, _, cx| {
+            crate::settings::update(cx, |s| s.vertical_tabs_collapsed = !collapsed);
+        }));
+        let header = h_flex().flex_shrink_0().h(theme::titlebar_h()).px_1().gap_1().items_center().child(search).child(div().flex_1()).child(collapse);
+        let new_tab = h_flex()
+            .id("vtab-new")
+            .role(Role::Button)
+            .aria_label(t!("Yeni sekme"))
+            .flex_shrink_0()
+            .h(px(VTAB_ROW_H))
+            .w(px(width - 8.))
+            .mx_1()
+            .mb_1()
+            .items_center()
+            .rounded(theme::RADIUS_SM)
+            .text_color(p.text_secondary)
+            .hover(|s| s.bg(p.hover))
+            .when(!popups_open, |d| {
+                d.tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(t!("Yeni sekme  (Ctrl+T) · sağ tık: tüm sekmeler")).build(w, cx))
+            })
+            .when(collapsed, |d| d.justify_center())
+            .when(!collapsed, |d| d.px_2().gap_2())
+            .child(Icon::new(L::Plus).size(px(14.)))
+            .when(!collapsed, |d| d.child(t!("Yeni sekme")))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, window, cx| this.open_new_tab(window, cx)))
+            // a right click lists every tab, to find one among many (discussion 1101), as the strip's "+" does
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(
+                MouseButton::Right,
+                cx.listener(|this, _, window, cx| this.toggle_palette(crate::command_palette::PaletteMode::Tabs, window, cx)),
+            );
+        v_flex()
+            .id("vtab-rail")
+            .role(Role::TabList)
+            .aria_label(t!("Sekmeler"))
+            .flex_shrink_0()
+            .w(px(width))
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(p.titlebar_bg)
+            .border_r_1()
+            .border_color(p.divider)
+            .child(header)
+            .child(new_tab)
+            .child(list)
+            .child(resize_handle("vtab-resize", ResizeVtabs, false))
+            .into_any_element()
+    }
+
+    /// One row of the vertical strip: the tab the strip at the top draws (its name, path, hint, buttons, menus and drops), laid
+    /// out in the column's width; collapsed, only its icon stands (its name is still in the tooltip).
+    #[allow(clippy::too_many_arguments)]
+    fn vertical_tab(&mut self, i: usize, width: f32, collapsed: bool, hint: Option<String>, popups_open: bool, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let Some(tab) = self.tabs.get(i).cloned() else { return div().into_any_element() };
+        let (title, icon, location) = {
+            let view = tab.view().read(cx);
+            (view.title(cx), view.tab_icon(), view.location().clone())
+        };
+        let pinned = tab.pinned;
+        let custom = tab.name.clone();
+        let title = custom.clone().unwrap_or(title);
+        let tab_dir = location.path().map(Path::to_path_buf);
+        let windows_theme = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
+        let shell_tab_icon = if windows_theme && matches!(&location, Location::Path(_)) {
+            tab_dir.as_ref().and_then(|path| {
+                self.images.update(cx, |images, cx| images.shell_icon_ui(&path.to_string_lossy(), 16, cx))
+            })
+        } else {
+            None
+        };
+        let windows_home_tab = windows_theme && matches!(&location, Location::Home);
+        let tab_terminal = cx.global::<crate::settings::Settings>().tab_terminal_button;
+        let tab_path = cx.global::<crate::settings::Settings>().tab_shows_path;
+        let dual_tab_titles = cx.global::<crate::settings::Settings>().dual_pane_tab_titles;
+        let close_buttons = cx.global::<crate::settings::Settings>().tab_close_buttons;
+        let term_dir = tab_terminal.then(|| tab_terminal_dir(&location)).flatten().filter(|_| !pinned);
+        let path_title: Option<SharedString> = tab_dir.as_ref().filter(|_| tab_path && custom.is_none()).map(|d| d.display().to_string().into());
+        let dual_parts: Option<(SharedString, SharedString, bool)> = tab.right.as_ref().filter(|_| dual_tab_titles && custom.is_none()).map(|right| {
+            let pane_title = |v: &FolderView| -> SharedString {
+                if let Some(dir) = v.location().path().filter(|_| tab_path) {
+                    return dir.display().to_string().into();
+                }
+                v.title(cx).into()
+            };
+            (pane_title(tab.left.read(cx)), pane_title(right.read(cx)), tab.right_active)
+        });
+        let hint: Option<SharedString> = hint.filter(|_| path_title.is_none() && dual_parts.is_none() && custom.is_none()).map(|h| format!("@{h}").into());
+        let shown: SharedString = match &dual_parts {
+            Some((l, r, _)) => format!("{l} | {r}").into(),
+            None => path_title.clone().unwrap_or_else(|| title.clone().into()),
+        };
+        let tab_tip: Option<String> = if pinned {
+            Some(match (&tab_dir, &custom) {
+                (Some(d), Some(name)) => format!("{name} - {}", d.display()),
+                (Some(d), None) => d.display().to_string(),
+                _ => shown.to_string(),
+            })
+        } else {
+            tab_dir.as_ref().map(|d| d.display().to_string())
+        };
+        let active = i == self.active;
+        let drag = TabDrag {
+            ix: i,
+            title: shown.clone(),
+            location: location.clone(),
+            icon,
+            windows_home: windows_home_tab,
+            pinned,
+            pill: size(px(width), px(VTAB_ROW_H)),
+        };
+        let accent = p.accent;
+        let drop_bg = p.selection;
+        h_flex()
+            .id(("vtab", i))
+            .role(Role::Tab)
+            .aria_label(shown.clone())
+            .aria_selected(active)
+            .group("vtab")
+            .flex_shrink_0()
+            .h(px(VTAB_ROW_H))
+            .w(px(width))
+            .items_center()
+            .rounded(theme::RADIUS_SM)
+            .text_sm()
+            .when(collapsed, |d| d.justify_center())
+            .when(!collapsed, |d| d.px_2().gap_2())
+            .when(active, |d| d.bg(p.tab_active))
+            .when(!active, |d| d.text_color(p.text_secondary).hover(|s| s.bg(p.hover)))
+            .child(match shell_tab_icon {
+                Some(image) => img(image).size(px(14.)).flex_shrink_0().into_any_element(),
+                None if windows_home_tab => crate::icons::windows_home_icon(px(14.)),
+                None => Icon::new(icon).size(px(14.)).flex_shrink_0().text_color(if active { p.accent } else { p.text_secondary }).into_any_element(),
+            })
+            .when(!collapsed, |d| {
+                d.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .when(path_title.is_some(), |d| d.text_xs())
+                        .map(|d| match hint.clone() {
+                            // the name first, the telling folder after it in a lighter colour; the name gives way last
+                            Some(h) => d.child(
+                                h_flex()
+                                    .min_w_0()
+                                    .gap_1()
+                                    .child(div().min_w_0().flex_shrink_0().max_w(relative(0.7)).overflow_hidden().text_ellipsis().child(shown.clone()))
+                                    .child(div().min_w_0().overflow_hidden().text_ellipsis().text_color(p.text_tertiary).child(h)),
+                            ),
+                            None => match dual_parts.clone() {
+                                Some((l, r, right_active)) => d.child(
+                                    h_flex()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .gap_1()
+                                        .child(div().min_w_0().flex_1().overflow_hidden().text_ellipsis().when(right_active, |d| d.text_color(p.text_tertiary)).child(l))
+                                        .child(div().flex_shrink_0().text_color(p.text_tertiary).child("|"))
+                                        .child(div().min_w_0().flex_1().overflow_hidden().text_ellipsis().when(!right_active, |d| d.text_color(p.text_tertiary)).child(r)),
+                                ),
+                                None => d.child(shown.clone()),
+                            },
+                        }),
+                )
+            })
+            // the folder's whole path on hover (issue 162), as on the strip at the top
+            .when_some(tab_tip.filter(|_| !popups_open), |d, tip| {
+                d.tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
+            })
+            .when_some(term_dir.filter(|_| !collapsed), |d, dir| {
+                d.child(
+                    div()
+                        .id(("vtab-term", i))
+                        .size(px(22.))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(theme::RADIUS_SM)
+                        .text_color(if active { p.text_secondary } else { p.text_tertiary })
+                        .when(!active, |d| d.invisible())
+                        .group_hover("vtab", |s| s.visible())
+                        .hover(|s| s.bg(p.pressed).text_color(p.text))
+                        .when(!popups_open, |d| {
+                            d.tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(t!("Terminalde aç")).build(w, cx))
+                        })
+                        .child(Icon::new(L::SquareTerminal).size(px(12.)))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |_this, _, _, cx| {
+                            let dir = dir.clone();
+                            cx.background_spawn(async move {
+                                let _ = rf_win::shell::open_terminal(&dir);
+                            })
+                            .detach();
+                        })),
+                )
+            })
+            .when(close_buttons && !pinned && !collapsed, |d| {
+                d.child(
+                    div()
+                        .id(("vtab-close", i))
+                        .size(px(22.))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(theme::RADIUS_SM)
+                        .when(!active, |d| d.invisible())
+                        .group_hover("vtab", |s| s.visible())
+                        .hover(|s| s.bg(p.pressed))
+                        .child(Icon::new(L::X).size(px(12.)))
+                        // the press stays with the x: the tab's own press would bring the tab forward first (#145)
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.close_tab(i, window, cx);
+                        })),
+                )
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.activate(i, window, cx)
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(move |this, _: &MouseDownEvent, window, cx| this.close_tab(i, window, cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _: &MouseDownEvent, window, cx| this.tab_menu(i, window, cx)),
+            )
+            // files dragged over a tab and held there switch to it (Explorer / Files)
+            .on_drag_move::<ExternalPaths>(cx.listener(move |this, ev: &DragMoveEvent<ExternalPaths>, window, cx| {
+                let over = ev.bounds.contains(&ev.event.position);
+                this.drag_over_tab(i, over, window, cx);
+            }))
+            .on_drag(drag, |d: &TabDrag, _, _, cx| {
+                TAB_DRAGGED.store(d.ix as isize, std::sync::atomic::Ordering::Relaxed);
+                cx.new(|_| d.clone())
+            })
+            // a tab dragged onto another takes its place; in a column the line goes above the tab
+            .drag_over::<TabDrag>(move |s, _, _, _| s.border_t_2().border_color(accent))
+            .on_drop(cx.listener(move |this, d: &TabDrag, window, cx| this.move_tab(d.ix, i, window, cx)))
+            .when_some(tab_dir, |d, dir| {
+                d.drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_bg))
+                    .on_drag_move::<ExternalPaths>(crate::folder_view::drop_effect_over(dir.clone()))
+                    .on_drop(move |paths: &ExternalPaths, _, cx| drop_files(paths, dir.clone(), cx))
+            })
+            .into_any_element()
+    }
+
+    /// Live drag of the tabs column's edge (issue 1790); the width is kept in settings, written once the drag settles.
+    fn set_vertical_tabs_width(&mut self, w: f32, cx: &mut Context<Self>) {
+        let w = w.clamp(VTAB_MIN_W, VTAB_MAX_W);
+        let (width, collapsed) = {
+            let s = cx.global::<crate::settings::Settings>();
+            (s.vertical_tabs_width, s.vertical_tabs_collapsed)
+        };
+        if !collapsed && (width - w).abs() < 0.5 {
+            return;
+        }
+        cx.update_global::<crate::settings::Settings, _>(|s, _| {
+            s.vertical_tabs_collapsed = false;
+            s.vertical_tabs_width = w;
+        });
+        self._width_save = Some(cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(400)).await;
+            let _ = cx.update(|cx| {
+                let snapshot = cx.global::<crate::settings::Settings>().clone();
+                std::thread::spawn(move || snapshot.save());
+            });
+        }));
+        cx.notify();
     }
 
     /// Live pane resize; the width is kept in settings (written with the next session save).
@@ -7770,6 +8135,17 @@ const TAB_PINNED_W: f32 = 36.;
 const TAB_PINNED_NAMED_CHROME_W: f32 = 8. + 14. + 8. + 8.;
 const TAB_PINNED_NAMED_MAX_W: f32 = 160.;
 const TAB_MAX_W: f32 = 220.;
+/// The column of tabs at the left (issue 1790): its width when collapsed, and the limits of the width its edge is dragged to.
+const VTAB_COLLAPSED_W: f32 = 56.;
+const VTAB_MIN_W: f32 = 160.;
+const VTAB_MAX_W: f32 = 360.;
+/// The height of one row of that column (its tabs and its "+").
+const VTAB_ROW_H: f32 = 32.;
+
+/// How wide the column of tabs at the left stands (issue 1790): the narrow strip of icons when collapsed, else the dragged width.
+fn vertical_tabs_width(setting: f32, collapsed: bool) -> f32 {
+    if collapsed { VTAB_COLLAPSED_W } else { setting.clamp(VTAB_MIN_W, VTAB_MAX_W) }
+}
 /// A tab's width besides its name: the padding, the icon and its gap, the close button and its gap.
 const TAB_CHROME_W: f32 = 12. + 14. + 8. + 8. + 22. + 4. + 2.;
 /// The terminal button and its gap, on a tab that has one.
@@ -8092,6 +8468,9 @@ const PREVIEW_MAX: f32 = 2400.;
 /// Drag payloads for the pane edges.
 #[derive(Clone)]
 struct ResizeSidebar;
+/// The right edge of the column of tabs at the left (issue 1790).
+#[derive(Clone)]
+struct ResizeVtabs;
 #[derive(Clone)]
 struct ResizePreview;
 /// The divider between the two panes of a split tab.
@@ -8985,6 +9364,14 @@ impl Render for Workspace {
         self.tab_lens = glass_on;
         self.tab_lens_claimed = false;
         self.plus_lens_claimed = false;
+        // The tabs stand in the column at the left (issue 1790): not in the small compact window, and not in an Open / Save
+        // dialog, which keeps its one tab in its title bar. The other strip starts at the top of its list when the place changes.
+        let vertical_tabs = cx.global::<crate::settings::Settings>().vertical_tabs && self.compact.is_none() && self.picker.is_none();
+        if self.tabs_vertical != vertical_tabs {
+            self.tabs_vertical = vertical_tabs;
+            self.tab_scrolled_to = None;
+            self.tab_scroll = ScrollHandle::new();
+        }
         let titlebar = self.render_titlebar(&p, window, cx);
         self.tab_lens = false;
         let strip_frame = crate::glass::StripFrame {
@@ -9013,13 +9400,18 @@ impl Render for Workspace {
         // hiding the preview, then the sidebar. The settings themselves are not changed.
         const LIST_MIN: f32 = 380.;
         let side_w = if self.sidebar_rail { RAIL_W } else { self.sidebar_w };
-        let show_sidebar = self.sidebar_open && self.compact.is_none() && self.viewport_w >= side_w + LIST_MIN;
+        let vtab_w = if vertical_tabs {
+            vertical_tabs_width(cx.global::<crate::settings::Settings>().vertical_tabs_width, cx.global::<crate::settings::Settings>().vertical_tabs_collapsed)
+        } else {
+            0.
+        };
+        let show_sidebar = self.sidebar_open && self.compact.is_none() && self.viewport_w >= side_w + vtab_w + LIST_MIN;
         // (at the right this is the old rule, `viewport_w >= preview_w + LIST_MIN + sidebar`; at the bottom the height decides)
         let preview_bottom = self.preview_at_bottom(cx);
         let side_used = if show_sidebar { side_w } else { 0. };
         // The content card keeps its outer margin on both sides when there is no sidebar.
         let left_inset = if !windows_theme && !compact && !show_sidebar { 8. } else { 0. };
-        let content_side_used = side_used + left_inset;
+        let content_side_used = side_used + left_inset + vtab_w;
         // (the height and the split's shape matter only to the bottom position: the right one reads nothing else)
         let (viewport_h, preview_stacked) = if preview_bottom { (f32::from(window.viewport_size().height), self.preview_stacked(cx)) } else { (0., false) };
         let room_for_preview = self.preview_room(preview_bottom, preview_stacked, content_side_used, viewport_h);
@@ -9383,13 +9775,15 @@ impl Render for Workspace {
                 .border_color(p.divider)
                 .child(self.shelf.clone())
         });
-        // (a search started on Home has no folder (`Location::path` is None, issue 377), but its results are files like any other:
+// (a search started on Home has no folder (`Location::path` is None, issue 377), but its results are files like any other:
         // the pane shows them too, issue 2351)
         let previewable = {
             let loc = self.active_tab().read(cx).location();
             loc.path().is_some() || matches!(loc, Location::Search { .. })
         };
         let pane_shown = self.preview_open && self.compact.is_none() && room_for_preview && previewable;
+        // the tabs in their column at the left (issue 1790), beside the toolbar and the file list
+        let vertical_rail = vertical_tabs.then(|| self.render_vertical_tabs(&p, window, cx));
         // (the toolbar is drawn before this: a change of room draws once more, so its button follows)
         if self.preview_no_room == room_for_preview {
             self.preview_no_room = !room_for_preview;
@@ -9723,12 +10117,10 @@ impl Render for Workspace {
             }))
             .relative()
             .children(backdrop_layers)
-            .child(titlebar)
-            .child(toolbar)
-            .children(bookmarks_bar)
-            .children(top_commandbar)
-            .child(
-                h_flex()
+            .child({
+                // The column of tabs (issue 1790) stands beside the toolbar and the file list, from the top of the window: a
+                // browser's vertical tabs. With the strip at the top it is the window it always was.
+                let content_area = h_flex()
                     .flex_1()
                     .min_h_0()
                     .on_drag_move(cx.listener(|this, e: &DragMoveEvent<ResizePreview>, _, cx| {
@@ -9916,9 +10308,35 @@ impl Render for Workspace {
                         } else {
                             content_card.into_any_element()
                         }
-                    }),
-            )
-            .when(!windows_theme && !compact, |d| d.child(div().h(px(8.))))
+                    })
+                ;
+                let right = v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .child(titlebar)
+                    .child(toolbar)
+                    .children(bookmarks_bar)
+                    .children(top_commandbar)
+                    .child(content_area)
+                    .when(!windows_theme && !compact, |d| d.child(div().h(px(8.))));
+                match vertical_rail {
+                    Some(rail) => h_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        // (h_flex centers its children; the column of bars and the file list must take the row's height)
+                        .items_stretch()
+                        .on_drag_move(cx.listener(|this, e: &DragMoveEvent<ResizeVtabs>, _, cx| {
+                            let w = f32::from(e.event.position.x - e.bounds.left());
+                            this.set_vertical_tabs_width(w, cx);
+                        }))
+                        .child(rail)
+                        .child(right)
+                        .into_any_element(),
+                    None => right.into_any_element(),
+                }
+            })
             // Last children = painted on top.
             .children(crate::status_center::render_flyout(
                 &self.ops,
@@ -9953,7 +10371,7 @@ impl Render for Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{breadcrumbs, format_selection_status, look_pair, parse_location, tab_hints};
+    use super::{breadcrumbs, format_selection_status, look_pair, parse_location, tab_hints, vertical_tabs_width, VTAB_COLLAPSED_W, VTAB_MAX_W, VTAB_MIN_W};
     use crate::folder_view::SelectionDuration;
     use crate::t;
     use crate::workspace::tab_terminal_dir;
@@ -9971,6 +10389,15 @@ mod tests {
         assert_eq!(look_pair(&[(a.clone(), false), (c.clone(), true)], none), None);
         // an item inside an archive has no path to open
         assert_eq!(look_pair(&[(a.clone(), false), (b.clone(), false)], |p: &Path| p == b.as_path()), None);
+    }
+
+    #[test]
+    fn the_tabs_column_keeps_the_width_it_was_dragged_to_within_its_limits() {
+        assert_eq!(vertical_tabs_width(200.0, false), 200.0);
+        assert_eq!(vertical_tabs_width(20.0, false), VTAB_MIN_W);
+        assert_eq!(vertical_tabs_width(9999.0, false), VTAB_MAX_W);
+        // a collapsed column is the narrow strip whatever width it had
+        assert_eq!(vertical_tabs_width(200.0, true), VTAB_COLLAPSED_W);
     }
 
     #[test]

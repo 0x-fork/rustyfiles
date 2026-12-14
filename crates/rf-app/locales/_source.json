@@ -19197,5 +19197,41 @@
   "key": "Tek çubukta üç ada, ekranın tüm genişliğinde tek bir çubukta birleşir: yalnızca bir pencere büyütülmüşken ya da her zaman. Çubuğun görünüşü \"Büyütülmüş pencerede dock arka planı\" seçiminden gelir. \"Pencereler dock'un altına girmesin\" açıkken çalışır; tam ekranda ve otomatik gizlenince yine gizlenir.",
   "tr": "Tek çubukta üç ada, ekranın tüm genişliğinde tek bir çubukta birleşir: yalnızca bir pencere büyütülmüşken ya da her zaman. Çubuğun görünüşü \"Büyütülmüş pencerede dock arka planı\" seçiminden gelir. \"Pencereler dock'un altına girmesin\" açıkken çalışır; tam ekranda ve otomatik gizlenince yine gizlenir.",
   "en": "With one bar, the three islands join into one bar across the whole screen: only while a window is maximized, or always. How the bar looks comes from \"Dock backdrop when maximized\". It works while \"Keep windows from going under the dock\" is on, and still hides in full screen and when auto-hidden."
+ },
+ {
+  "id": "cce6c781",
+  "key": "Dikey sekmeler",
+  "tr": "Dikey sekmeler",
+  "en": "Vertical tabs"
+ },
+ {
+  "id": "e3c2c86b",
+  "key": "Sekmeler, tarayıcılardaki dikey sekmeler gibi pencerenin solunda bir sütunda durur; üstte bir şeritte değil.",
+  "tr": "Sekmeler, tarayıcılardaki dikey sekmeler gibi pencerenin solunda bir sütunda durur; üstte bir şeritte değil.",
+  "en": "The tabs stand in a column down the left of the window instead of a strip across the top, as in browsers."
+ },
+ {
+  "id": "94a02f57",
+  "key": "Daraltılmış sekme sütunu",
+  "tr": "Daraltılmış sekme sütunu",
+  "en": "Collapsed tabs column"
+ },
+ {
+  "id": "09d355fd",
+  "key": "Soldaki sekme sütunu ince bir simge şeridi olur; üstündeki düğmeyle yeniden açılır.",
+  "tr": "Soldaki sekme sütunu ince bir simge şeridi olur; üstündeki düğmeyle yeniden açılır.",
+  "en": "The tabs column at the left is a narrow strip of icons; the button at its top opens it again."
+ },
+ {
+  "id": "85aad525",
+  "key": "Sekme sütununu daralt",
+  "tr": "Sekme sütununu daralt",
+  "en": "Collapse the tabs column"
+ },
+ {
+  "id": "80ac753c",
+  "key": "Sekme sütununu aç",
+  "tr": "Sekme sütununu aç",
+  "en": "Open the tabs column"
  }
 ]

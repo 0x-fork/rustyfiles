@@ -3044,6 +3044,13 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             Some(t!("Her klasör sekmesinde, o klasörde bir terminal açan düğme.")),
             sw("tab-terminal", p, s.tab_terminal_button, |s, v| s.tab_terminal_button = v),
         )),
+        (ag(AppearanceGroup::Tabs), card(
+            p,
+            L::PanelLeft,
+            t!("Dikey sekmeler"),
+            Some(t!("Sekmeler, tarayıcılardaki dikey sekmeler gibi pencerenin solunda bir sütunda durur; üstte bir şeritte değil.")),
+            sw("vertical-tabs", p, s.vertical_tabs, |s, v| s.vertical_tabs = v),
+        )),
         (ag(AppearanceGroup::Window), card(
             p,
             L::Activity,
@@ -3269,6 +3276,15 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             sw("scrollbar", p, s.show_scrollbar, |s, v| s.show_scrollbar = v),
         )),
     ];
+    if s.vertical_tabs {
+        v.push((ag(AppearanceGroup::Tabs), card(
+            p,
+            L::PanelLeftClose,
+            t!("Daraltılmış sekme sütunu"),
+            Some(t!("Soldaki sekme sütunu ince bir simge şeridi olur; üstündeki düğmeyle yeniden açılır.")),
+            sw("vertical-tabs-collapsed", p, s.vertical_tabs_collapsed, |s, v| s.vertical_tabs_collapsed = v),
+        )));
+    }
     if s.show_scrollbar {
         // (right under the scrollbar's own card)
         v.push((ag(AppearanceGroup::Window), card(
