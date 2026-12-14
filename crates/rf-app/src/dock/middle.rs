@@ -2095,10 +2095,25 @@ fn take_idle_pins(items: &mut Vec<DockItem>) -> Vec<rf_win::dock::DockApp> {
 }
 
 /// Whether a left press on the middle island is the show-desktop gesture: the *second* press of a double click, on the island's empty
-/// glass and on none of the icons or their marks (issue 1835). Kept apart from the press itself so a test can say what the gesture is
-/// without a window: one click never shows the desktop, and a double click on an icon belongs to the icon.
+/// glass or on the running mark strip under an icon (issue 1835). The strip has no left button action of its own and the icons fill
+/// the island, so without it the only reachable glass is a sliver under the marks. With the names on, only the mark's own band at
+/// the strip's lower edge counts: the name above it is the icon's. A right click on the strip stays the icon's (`row_right_click`).
+/// Kept apart from the press itself so a test can say what the gesture is without a window: one click never shows the desktop, and
+/// a double click on an icon belongs to the icon.
 fn shows_desktop(clicks: usize, glass: rf_win::dock::empty_spot::Box4, icons: &[super::empty::IconBox], point: (f32, f32)) -> bool {
-    clicks == 2 && super::empty::middle_is_empty(glass, icons, point)
+    if clicks != 2 {
+        return false;
+    }
+    if super::empty::middle_is_empty(glass, icons, point) {
+        return true;
+    }
+    // the mark's band: the lower DOT_DROP of the strip under the icon (the whole strip when the names are off)
+    rf_win::dock::empty_spot::contains(glass, point)
+        && icons.iter().any(|b| {
+            let band_h = DOT_DROP.min(b.mark[3]);
+            let band = [b.mark[0], b.mark[1] + b.mark[3] - band_h, b.mark[2], band_h];
+            rf_win::dock::empty_spot::contains(band, point)
+        })
 }
 
 #[cfg(test)]
@@ -2121,19 +2136,25 @@ mod tests {
         use super::shows_desktop;
         // the island as it is drawn: 200 x 72 dock units with one icon standing on the baseline
         let glass = [0.0, 0.0, 200.0, 72.0];
-        let icons = [IconBox {
-            ix: 0,
-            icon: [80.0, 10.0, 40.0, 40.0],
-            mark: [80.0, 50.0, 40.0, 6.0],
-        }];
+        let icons = [
+            IconBox { ix: 0, icon: [80.0, 10.0, 40.0, 40.0], mark: [80.0, 50.0, 40.0, 7.0] },
+            // with the names on the strip under the icon is taller: the name, then the mark's band at its lower edge
+            IconBox { ix: 1, icon: [140.0, 10.0, 40.0, 40.0], mark: [140.0, 50.0, 40.0, 20.0] },
+        ];
         let padding = (8.0, 36.0);
         // the first press of a double click does nothing on its own, and one click never does
         assert!(!shows_desktop(1, glass, &icons, padding));
+        assert!(!shows_desktop(1, glass, &icons, (100.0, 53.0)));
         // the second press of a double click, on the empty glass, shows the desktop (issue 1835: the row's menu promised it)
         assert!(shows_desktop(2, glass, &icons, padding));
-        // the same double click on an icon is the icon's, and one on the mark under it is too
+        // the same double click on an icon is the icon's
         assert!(!shows_desktop(2, glass, &icons, (100.0, 30.0)));
-        assert!(!shows_desktop(2, glass, &icons, (100.0, 53.0)));
+        // on the running mark strip under an icon it shows the desktop too: the strip has no left button action of its own and
+        // the icons leave no other glass a pointer can reach (issue 1835, measured on 1.2.2)
+        assert!(shows_desktop(2, glass, &icons, (100.0, 53.0)));
+        // with the names on, the name under the icon stays the icon's and only the mark's band below it counts
+        assert!(!shows_desktop(2, glass, &icons, (160.0, 56.0)), "the name");
+        assert!(shows_desktop(2, glass, &icons, (160.0, 66.0)), "the mark's band");
         // and off the glass there is nothing to press: the rounded corner and beyond the edge are not the island
         assert!(!shows_desktop(2, glass, &icons, (1.0, 1.0)));
         assert!(!shows_desktop(2, glass, &icons, (205.0, 36.0)));
