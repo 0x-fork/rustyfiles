@@ -26,6 +26,8 @@ pub const PRIVATE_KEYS: &[&str] = &[
     "saved_sessions",
     "dialog_folders",
     "dock_weather_city",
+    // (a calendar feed's address often carries the account's private token: it must not travel in a file meant to be shared)
+    "dock_calendar_url",
     "ferry_name",
     "ferry_inbox",
     "recent_cleared_ms",
@@ -171,6 +173,16 @@ mod tests {
         assert!(!back.contains("theirs"));
         assert_eq!(from_portable("%USERPROFILE%x", r"C:\Users\Me"), "%USERPROFILE%x", "only as a whole path part");
         assert_eq!(from_portable(r"%USERPROFILE%\Docs", r"C:\Users\Me"), r"C:\Users\Me\Docs");
+    }
+
+    #[test]
+    fn the_calendar_feed_address_neither_leaves_nor_arrives() {
+        let mut s = toml::Table::new();
+        s.insert("dock_calendar_url".into(), "https://calendar.example/private-token/basic.ics".into());
+        let text = export_text(&s, false, r"C:\Users\Me").unwrap();
+        assert!(!text.contains("private-token"));
+        let (back, _) = import_text("dock_calendar_url = \"https://x.example/t.ics\"\n", r"C:\Users\Me").unwrap();
+        assert!(!back.contains("x.example"));
     }
 
     #[test]
