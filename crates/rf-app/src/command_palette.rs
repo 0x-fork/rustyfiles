@@ -77,6 +77,7 @@ fn commands() -> Vec<Cmd> {
         cmd!("Tam ekran", "F11", L::Maximize, ToggleFullscreen),
         cmd!("Her zaman üstte", "", L::Pin, ToggleAlwaysOnTop),
         cmd!("Kompakt görünüm", "", L::PictureInPicture2, ToggleCompactOverlay),
+        cmd!("Tek tıklama ile açmayı değiştir", "", L::MousePointer, ToggleSingleClick),
         cmd!("Klasör takma adına git", "@", L::AtSign, GoToFolderAlias),
         cmd!("Geçmiş klasörlerde ara", "Ctrl+P", L::Clock, SearchFolderHistory),
         cmd!("Sekmelerde ara", "Ctrl+Shift+A", L::PanelTop, SearchTabs),

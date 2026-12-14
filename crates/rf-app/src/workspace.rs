@@ -9896,6 +9896,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|_, _: &ToggleFullscreen, window, _| window.toggle_fullscreen()))
             .on_action(cx.listener(|this, _: &ToggleAlwaysOnTop, window, _| this.toggle_always_on_top(window)))
             .on_action(cx.listener(|this, _: &ToggleCompactOverlay, window, cx| this.toggle_compact(window, cx)))
+            .on_action(cx.listener(|_, _: &ToggleSingleClick, _, cx| {
+                crate::settings::update(cx, |s| s.single_click = next_click_pref(s.single_click));
+            }))
             .on_action(cx.listener(|this, _: &GoToFolderAlias, window, cx| {
                 // Files: the address box opens with "@" and lists the aliases
                 this.begin_address_edit(window, cx);
@@ -10797,6 +10800,14 @@ fn can_sort_or_filter(loc: &Location) -> bool {
     loc.path().is_some() || matches!(loc, Location::Shell { .. })
 }
 
+/// Cycles between double-click (`Never`) and single-click (`Always`) opening for the shortcut (issue 2232).
+fn next_click_pref(now: crate::settings::ClickPref) -> crate::settings::ClickPref {
+    match now {
+        crate::settings::ClickPref::Never => crate::settings::ClickPref::Always,
+        crate::settings::ClickPref::Folders | crate::settings::ClickPref::Always => crate::settings::ClickPref::Never,
+    }
+}
+
 /// An already-open filter strip can always be closed, even after navigating to Home or another non-folder page.
 fn filter_button_enabled(filter_open: bool, loc: &Location) -> bool {
     filter_open || can_sort_or_filter(loc)
@@ -10891,5 +10902,13 @@ mod picker_single_pane_tests {
         // Currently at index 2 (140px); neighbor 3 (80px) starts at base + 36+4 + 36+4 + 140+4 = base + 224, midpoint = base + 264.
         assert_eq!(tab_snap_slot_from_widths(base + 250.0, &ws, Some(2), 2, 0.0), 2);
         assert_eq!(tab_snap_slot_from_widths(base + 270.0, &ws, Some(2), 2, 0.0), 3);
+    }
+
+    #[test]
+    fn toggle_single_click_switches_between_never_and_always() {
+        use crate::settings::ClickPref;
+        assert_eq!(super::next_click_pref(ClickPref::Never), ClickPref::Always);
+        assert_eq!(super::next_click_pref(ClickPref::Always), ClickPref::Never);
+        assert_eq!(super::next_click_pref(ClickPref::Folders), ClickPref::Never);
     }
 }

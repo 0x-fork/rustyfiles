@@ -243,6 +243,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Göster", "Show"),
     ("Gizle", "Hide"),
     ("Dosya uzantılarını göster", "Show file extensions"),
+    ("Tek tıklama ile açmayı değiştir", "Toggle single-click to open"),
     ("Örn. rapor.pdf yerine rapor", "E.g. \"report\" instead of \"report.pdf\""),
     ("Açılışta sekmeleri geri yükle", "Restore tabs on startup"),
     ("Kapattığınızda açık olan klasörlerle başlar", "Starts with the folders that were open when you closed it"),
