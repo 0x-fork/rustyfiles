@@ -4884,7 +4884,7 @@ impl Workspace {
                     let restored = cx
                         .background_spawn(async {
                             rf_win::shell::ensure_com();
-                            let last = rf_win::recycle::list().map(|all| all.into_iter().max_by_key(|it| it.deleted_ms));
+                            let last = rf_win::recycle::latest_item();
                             match last {
                                 Ok(Some(it)) => match rf_win::recycle::restore(std::slice::from_ref(&it)) {
                                     Ok(_) => true,
@@ -6263,7 +6263,10 @@ impl Workspace {
         let search = bin.update(cx, |v, cx| v.search_box(window, cx));
         let can_act = st.has_sel && !st.busy;
         let can_empty = !st.empty && !st.busy;
-        let count = if st.shown == st.count {
+        let count = if st.loading {
+            // (the bin is still being read: the count is what has been read so far)
+            format!("{} · {}", t!("Yükleniyor…"), crate::i18n::items(st.count))
+        } else if st.shown == st.count {
             format!("{} · {}", crate::i18n::items(st.count), rf_core::format::size(st.total))
         } else {
             format!("{} / {} · {}", st.shown, crate::i18n::items(st.count), rf_core::format::size(st.total))
