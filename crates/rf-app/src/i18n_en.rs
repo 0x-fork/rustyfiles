@@ -3231,4 +3231,6 @@ pub const EN: &[(&str, &str)] = &[
     ("Soldan sağa", "Left to right"),
     ("Auto-play videos in preview", "Auto-play videos in preview"),
     ("Automatically start playing video files when selected in the preview pane", "Automatically start playing video files when selected in the preview pane"),
+    ("Dil değişince göster", "Show the language when it changes"),
+    ("Klavye dili değişince (Win+Boşluk, Alt+Shift ya da başka bir yolla) yeni dilin kısa adı bir anlığına yazı imlecinin yanında, imleç bulunamazsa fare işaretçisinin yanında görünür.", "When the keyboard language changes (Win+Space, Alt+Shift or any other way), the new language's short name shows for a moment next to the text cursor, or next to the mouse pointer when the cursor cannot be found."),
 ];
