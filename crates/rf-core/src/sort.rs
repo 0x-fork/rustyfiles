@@ -19,7 +19,7 @@ pub enum SortKey {
     Tag,
     /// By the folder the item lies in, then its name (results from several folders).
     Path,
-    /// By the sync column's state (online only, here, always here).
+    /// By the sync column's state (online only, here, always here, no state last).
     Sync,
 }
 
@@ -80,6 +80,20 @@ impl SortSpec {
         None
     }
 
+    /// An item with no sync state sorts after every item that has one, in both directions, the
+    /// way an untagged item does in a tag sort (issue 2613).
+    fn sync_none_order(&self, a: &Entry, b: &Entry) -> Option<Ordering> {
+        if self.key != SortKey::Sync {
+            return None;
+        }
+        use crate::sortkeys::SYNC_NONE;
+        match (crate::sortkeys::sync_rank(a) == SYNC_NONE, crate::sortkeys::sync_rank(b) == SYNC_NONE) {
+            (true, false) => Some(Ordering::Greater),
+            (false, true) => Some(Ordering::Less),
+            _ => None,
+        }
+    }
+
     fn directed(&self, ord: Ordering) -> Ordering {
         match self.dir {
             SortDir::Asc => ord,
@@ -91,6 +105,9 @@ impl SortSpec {
     /// (`Tag`, `Path`: see [`SortSpec::compare_ranked`]) fall back to the name here.
     pub fn compare(&self, a: &Entry, b: &Entry) -> Ordering {
         if let Some(o) = self.folder_order(a, b) {
+            return o;
+        }
+        if let Some(o) = self.sync_none_order(a, b) {
             return o;
         }
         let primary = match self.key {
@@ -109,6 +126,9 @@ impl SortSpec {
     /// one group of a grouped list, sorted by the column the user picked).
     pub fn compare_key(&self, a: &Entry, b: &Entry) -> Ordering {
         if let Some(o) = self.folder_order(a, b) {
+            return o;
+        }
+        if let Some(o) = self.sync_none_order(a, b) {
             return o;
         }
         let primary = match self.key {
