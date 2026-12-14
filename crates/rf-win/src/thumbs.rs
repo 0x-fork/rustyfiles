@@ -250,13 +250,19 @@ fn shell_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
     let w = wide(path);
     let factory: IShellItemImageFactory = unsafe { SHCreateItemFromParsingName(PCWSTR(w.as_ptr()), None)? };
     let sz = SIZE { cx: size as i32, cy: size as i32 };
+    // A folder preview is drawn by the shell at 256 px. Asked at a medium tile size it can come back flattened with no
+    // see through ground and the alpha check below then takes it for a black square and shows the plain folder instead
+    // (issue 2495: previews stood at small and large grid sizes and vanished at the medium ones). It is asked at its own
+    // size here and brought to the tile by fit_to on the worker.
+    let thumb_px = thumbnail_ask_px(size, matches!(kind, Kind::Thumbnail) && path.is_dir());
+    let thumb_sz = SIZE { cx: thumb_px as i32, cy: thumb_px as i32 };
     // An icon asked at a size it has no image for (53, 105 px: a tile at 175 %) is stretched by the shell itself, with a dark rim
     // around its edges; it is asked at the next size icons are drawn at and brought down here with a proper filter (issue 253).
     let icon_px = icon_step(size);
     let icon_sz = SIZE { cx: icon_px as i32, cy: icon_px as i32 };
     let hbmp = match kind {
         Kind::Icon => unsafe { factory.GetImage(icon_sz, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK)? },
-        Kind::Thumbnail => match unsafe { factory.GetImage(sz, SIIGBF(SIIGBF_THUMBNAILONLY.0 | SIIGBF_RESIZETOFIT.0 | SIIGBF_BIGGERSIZEOK.0)) } {
+        Kind::Thumbnail => match unsafe { factory.GetImage(thumb_sz, SIIGBF(SIIGBF_THUMBNAILONLY.0 | SIIGBF_RESIZETOFIT.0 | SIIGBF_BIGGERSIZEOK.0)) } {
             Ok(h) => h,
             Err(_) => {
                 // A common picture the shell gives no thumbnail for is decoded here before it falls back to its icon (issue 1440:
@@ -305,6 +311,12 @@ fn is_common_picture(path: &Path) -> bool {
 
 /// The sizes icons come in (Windows' image lists and the usual .ico sizes): an icon asked at another size is asked at the next one up.
 const ICON_STEPS: [u32; 10] = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256];
+
+/// The size a thumbnail is asked of the shell at. A folder preview is asked at 256 px at the least so it keeps its
+/// see through ground at every tile size (issue 2495). Every other picture is asked at the size wanted. Pure.
+fn thumbnail_ask_px(size: u32, folder: bool) -> u32 {
+    if folder { size.max(256) } else { size }
+}
 
 /// The icon size to ask the shell for, for a picture `size` px big.
 fn icon_step(size: u32) -> u32 {
@@ -833,6 +845,18 @@ mod tests {
         assert_eq!(icon_step(105), 128);
         assert_eq!(icon_step(168), 256);
         assert_eq!(icon_step(300), 300, "bigger than any step: as asked");
+    }
+
+    /// Issue 2495: folder previews stood at small and large grid sizes and vanished at the medium ones. A folder is
+    /// asked at the preview size the shell draws so no tile size gets a flattened copy.
+    #[test]
+    fn a_folder_preview_is_asked_at_its_own_size() {
+        use super::thumbnail_ask_px;
+        for size in [64, 80, 128, 192, 272] {
+            assert_eq!(thumbnail_ask_px(size, true), size.max(256), "{size}");
+        }
+        assert_eq!(thumbnail_ask_px(512, true), 512);
+        assert_eq!(thumbnail_ask_px(128, false), 128);
     }
 
     /// What is kept of a picture: its box's pixels when the request names them, three times the asked size otherwise.
