@@ -39,6 +39,11 @@ const HIDDEN_VERBS: &[&str] = &[
     "copyaspath",
     "pintohome",
     "pintohomefile",
+    // Windows' "Pin to Start" and "Unpin from Start": its handler pins only when Explorer asks (measured on Windows 11 26300: the verb
+    // run from a process that is not Explorer returns without pinning anything, and the Start list is left as it was), so here the
+    // entry would do nothing (a Discord report, "Can't pin files to start menu")
+    "pintostartscreen",
+    "unpinfromstartscreen",
     "windows.modernshare",
     "windows.share",
     "openas",
