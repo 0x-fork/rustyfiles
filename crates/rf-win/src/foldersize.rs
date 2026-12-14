@@ -51,14 +51,14 @@ fn counts_in_folder(a: u32, reparse_tag: u32) -> bool {
 
 /// What a WOF file holds on the disk. Its own stream is sparse. The compressed bytes live in the
 /// WofCompressedData stream so that stream is the measure (#2409).
-fn wof_held_bytes(path: &Path) -> Option<u64> {
-    let listed = crate::fileinfo::streams(path).into_iter().find(|(name, _)| name == "WofCompressedData").map(|(_, bytes)| bytes).filter(|bytes| *bytes > 0);
+fn wof_held_bytes(path: &Path, size: u64) -> Option<u64> {
+    let listed = crate::fileinfo::streams(path).into_iter().find(|(name, _)| name == "WofCompressedData").map(|(_, bytes)| bytes).filter(|bytes| *bytes > 0 && *bytes < size);
     if listed.is_some() {
         return listed;
     }
     let mut stream = path.as_os_str().to_owned();
     stream.push(":WofCompressedData:$DATA");
-    let direct = std::fs::metadata(PathBuf::from(stream)).ok().map(|m| m.len()).filter(|bytes| *bytes > 0);
+    let direct = std::fs::metadata(PathBuf::from(stream)).ok().map(|m| m.len()).filter(|bytes| *bytes > 0 && *bytes < size);
     direct.or_else(|| crate::fileinfo::held_bytes(path))
 }
 
@@ -326,12 +326,15 @@ fn process(s: &Sched, job: &Job, dir: PathBuf) {
             if let Some(cl) = cluster {
                 // A compressed or sparse file holds less than its size. Counted by its size a
                 // compressed folder showed more on the disk than in its files (#2409). A WOF file
-                // is measured by its compressed stream.
+                // can look like an ordinary archive file in the find data so a larger file is
+                // asked what it holds. That answer is its full size when it is not compressed.
                 let path = dir.join(from_wide(n));
                 let held = if is_wof_file(a, tag) {
-                    wof_held_bytes(&path).unwrap_or(size)
+                    wof_held_bytes(&path, size).unwrap_or(size)
                 } else if a & (attrs::COMPRESSED | SPARSE_FILE | attrs::REPARSE_POINT) != 0 {
                     crate::fileinfo::held_bytes(&path).unwrap_or(size)
+                } else if size > cl {
+                    crate::fileinfo::held_bytes(&path).map(|held| held.min(size)).unwrap_or(size)
                 } else {
                     size
                 };
@@ -842,7 +845,17 @@ mod tests {
             let s = folder_size(&root, &|| false, &mut |_| {}).unwrap();
             assert_eq!((s.bytes, s.files), (4 << 20, 1));
             let file_attrs = std::fs::symlink_metadata(&f).map(|m| m.file_attributes()).unwrap_or(0);
-            assert!(s.allocated.unwrap() > 0 && s.allocated.unwrap() < 1 << 20, "allocated {:?} held {} stream {:?} attrs {:#x}", s.allocated, held, stream, file_attrs);
+            let (mut find_attrs, mut find_tag) = (0, 0);
+            let _ = crate::search::for_each_raw(&root, |d| {
+                if from_wide(&d.cFileName) == "zeros.bin" {
+                    find_attrs = d.dwFileAttributes;
+                    find_tag = d.dwReserved0;
+                }
+            });
+            let mut direct_path = f.as_os_str().to_owned();
+            direct_path.push(":WofCompressedData:$DATA");
+            let direct = std::fs::metadata(PathBuf::from(direct_path)).ok().map(|m| m.len());
+            assert!(s.allocated.unwrap() > 0 && s.allocated.unwrap() < 1 << 20, "allocated {:?} held {} stream {:?} attrs {:#x} find attrs {:#x} find tag {:#x} direct {:?}", s.allocated, held, stream, file_attrs, find_attrs, find_tag, direct);
         }
         std::fs::remove_dir_all(&root).unwrap();
     }
