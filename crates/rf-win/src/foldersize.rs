@@ -7,7 +7,8 @@
 //! The workers serve all requested folders **round-robin**, one directory at a time: a small
 //! folder clicked while a huge one is being measured still finishes in milliseconds instead of
 //! queueing behind it. Reparse points (junctions, symlinks, OneDrive placeholders) are neither
-//! counted nor followed. Unreadable sub-folders are skipped silently.
+//! counted nor followed. A WOF file from compact.exe is the one exception and counts as the file
+//! it is. Unreadable sub-folders are skipped silently.
 //!
 //! Hard links are counted once per link; compressed / sparse files are measured by logical size.
 //!
@@ -34,7 +35,15 @@ use crate::search::for_each_raw;
 
 /// FILE_ATTRIBUTE_SPARSE_FILE
 const SPARSE_FILE: u32 = 0x200;
+/// The reparse tag of a file compressed by compact.exe with an exe algorithm (#2409).
+const WOF_TAG: u32 = 0x8000_0017;
 use crate::wide::{from_wide, wide};
+
+/// Whether an entry belongs in the folder totals. Links and cloud placeholders stay out. A WOF
+/// file is an ordinary file held in compressed form so it counts (#2409).
+fn counts_in_folder(a: u32, reparse_tag: u32) -> bool {
+    a & attrs::REPARSE_POINT == 0 || (a & attrs::DIRECTORY == 0 && reparse_tag == WOF_TAG)
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FolderSize {
@@ -284,7 +293,7 @@ fn process(s: &Sched, job: &Job, dir: PathBuf) {
             return;
         }
         let a = d.dwFileAttributes;
-        if a & attrs::REPARSE_POINT != 0 {
+        if !counts_in_folder(a, d.dwReserved0) {
             return;
         }
         if a & attrs::DIRECTORY != 0 {
@@ -297,9 +306,10 @@ fn process(s: &Sched, job: &Job, dir: PathBuf) {
             bytes += size;
             files += 1;
             if let Some(cl) = cluster {
-                // an NTFS-compressed or sparse file holds less than its size: counted by its size, a
-                // compressed folder showed more on the disk than in its files (#2409)
-                let held = if a & (attrs::COMPRESSED | SPARSE_FILE) != 0 {
+                // A compressed or sparse file holds less than its size. Counted by its size a
+                // compressed folder showed more on the disk than in its files (#2409). A WOF file
+                // is held the same way by what it occupies.
+                let held = if a & (attrs::COMPRESSED | SPARSE_FILE | attrs::REPARSE_POINT) != 0 {
                     crate::fileinfo::held_bytes(&dir.join(from_wide(n))).unwrap_or(size)
                 } else {
                     size
@@ -778,6 +788,36 @@ mod tests {
             let s = folder_size(&root, &|| false, &mut |_| {}).unwrap();
             assert_eq!(s.bytes, 4 << 20);
             assert!(s.allocated.unwrap() < 1 << 20, "{:?}", s.allocated);
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Issue 2409: a file compressed by compact.exe with an exe algorithm is a WOF reparse point
+    /// and belongs in the totals. Links and cloud placeholders stay out.
+    #[test]
+    fn a_wof_file_counts_and_other_reparse_points_do_not() {
+        assert!(counts_in_folder(0, 0));
+        assert!(counts_in_folder(attrs::DIRECTORY, 0));
+        assert!(counts_in_folder(attrs::REPARSE_POINT, WOF_TAG));
+        assert!(!counts_in_folder(attrs::REPARSE_POINT | attrs::DIRECTORY, WOF_TAG));
+        for tag in [0xA000_0003, 0xA000_000C, 0x9000_001A, 0x8000_0013, 0] {
+            assert!(!counts_in_folder(attrs::REPARSE_POINT, tag), "{tag:#x}");
+        }
+    }
+
+    #[test]
+    fn a_compact_exe_file_counts_in_its_folder() {
+        let root = std::env::temp_dir().join(format!("rf-fsize-wof-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let f = root.join("zeros.bin");
+        std::fs::write(&f, vec![0u8; 4 << 20]).unwrap();
+        let ok = std::process::Command::new("compact").args(["/c", "/q", "/exe:lzx"]).arg(&f).output().map(|o| o.status.success()).unwrap_or(false);
+        let held = crate::fileinfo::held_bytes(&f).unwrap_or(4 << 20);
+        if ok && held > 0 && held < 4 << 20 {
+            let s = folder_size(&root, &|| false, &mut |_| {}).unwrap();
+            assert_eq!((s.bytes, s.files), (4 << 20, 1));
+            assert!(s.allocated.unwrap() > 0 && s.allocated.unwrap() < 1 << 20, "{:?}", s.allocated);
         }
         std::fs::remove_dir_all(&root).unwrap();
     }
