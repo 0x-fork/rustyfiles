@@ -2368,10 +2368,6 @@ impl FolderView {
         if let (Location::RecycleBin, Some(rv)) = (self.location(), self.recycle.clone()) {
             rv.update(cx, |r, cx| r.reload(cx));
         }
-        // (the disk analysis measures again: issue 2172)
-        if let (Location::DiskUsage(_), Some(dv)) = (self.location(), self.disk_usage.clone()) {
-            dv.update(cx, |d, cx| d.rescan(cx));
-        }
     }
 
     /// A drive that could not be read because BitLocker keeps it locked: Windows' own unlock window opens, as from Explorer, and
@@ -2423,6 +2419,11 @@ impl FolderView {
         }
         if let (Location::RecycleBin, Some(rv)) = (self.location(), self.recycle.clone()) {
             rv.update(cx, |r, cx| r.reload(cx));
+        }
+        // (the disk analysis measures again on F5: issue 2172. The call sat in reload_bin, which also runs when a tab comes
+        // to the front, so switching tabs threw away a finished analysis and walked the whole drive again)
+        if let (Location::DiskUsage(_), Some(dv)) = (self.location(), self.disk_usage.clone()) {
+            dv.update(cx, |d, cx| d.rescan(cx));
         }
         // folders whose size was asked for are measured again, not forgotten
         let measured: Vec<PathBuf> = self.folder_sizes.keys().cloned().collect();
