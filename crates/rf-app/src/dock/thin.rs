@@ -174,6 +174,11 @@ pub fn is_maximized_on(mon: MonId, cx: &App) -> bool {
     cx.try_global::<ThinHost>().and_then(|h| h.mon(mon).map(|m| m.model.inputs.maximized)).unwrap_or(false)
 }
 
+/// Whether a window the user can see is maximised on this monitor (a window only docked to the band does not count).
+pub fn is_zoomed_on(mon: MonId, cx: &App) -> bool {
+    cx.try_global::<ThinHost>().and_then(|h| h.mon(mon).map(|m| m.model.inputs.zoomed)).unwrap_or(false)
+}
+
 /// Whether the initial maximised-window walk after enabling tracking is still in flight (issue 1065).
 pub fn is_read_pending(cx: &App) -> bool {
     cx.try_global::<ThinHost>().is_some_and(|h| h.first_read_pending)
@@ -328,7 +333,11 @@ pub fn docks_changed(cx: &mut App) {
 pub fn on_settings(cx: &mut App) {
     let (want_thin, want_backdrop, one_bar) = cx.try_global::<Settings>().map_or((false, false, false), |s| {
         // (task buttons live in the thin bar: the bar is thin with them whatever the thin-dock switch says)
-        (s.dock_thin_when_maximized || titles_wanted(s), s.dock_maximized_backdrop.needs_maximized_watch(s.dock_backdrop_always), s.dock_backdrop_always && s.dock_maximized_backdrop.is_on())
+        (
+            s.dock_thin_when_maximized || titles_wanted(s),
+            s.dock_maximized_backdrop.needs_maximized_watch(s.dock_backdrop_always, s.dock_backdrop_hide_maximized),
+            (s.dock_backdrop_always || s.dock_backdrop_hide_maximized) && s.dock_maximized_backdrop.is_on(),
+        )
     });
     let want_watch = want_thin || want_backdrop;
     let Some(h) = me(cx) else { return };
@@ -451,7 +460,7 @@ fn read_maximized(cx: &mut App) {
         loop {
             // (asked anew for every walk: a dock may have come, gone or changed its size since the last one)
             let asked = cx.update(what_to_ask);
-            let seen: Vec<(MonId, bool)> = cx
+            let seen: Vec<(MonId, bool, bool)> = cx
                 .background_executor()
                 .spawn(async move {
                     asked
@@ -459,7 +468,8 @@ fn read_maximized(cx: &mut App) {
                         .map(|(id, handle, glass, edge)| {
                             // (the home dock follows the primary monitor, whichever handle it has now)
                             let handle = if id.is_home() { rf_win::dock::primary_monitor().map_or(handle, |p| p.handle) } else { handle };
-                            (id, zoomwatch::stands_on_edge(handle, glass, edge))
+                            let (on_band, zoomed) = zoomwatch::band_on_edge(handle, glass, edge);
+                            (id, on_band, zoomed)
                         })
                         .collect()
                 })
@@ -474,7 +484,7 @@ fn read_maximized(cx: &mut App) {
 }
 
 /// The answer of a walk. True: events came meanwhile, walk again.
-fn apply_maximized(seen: Vec<(MonId, bool)>, cx: &mut App) -> bool {
+fn apply_maximized(seen: Vec<(MonId, bool, bool)>, cx: &mut App) -> bool {
     let Some(h) = me(cx) else { return false };
     let again = std::mem::take(&mut h.read_again);
     if !again || !h.watch_maximized {
@@ -487,7 +497,7 @@ fn apply_maximized(seen: Vec<(MonId, bool)>, cx: &mut App) -> bool {
     let thin_on = h.enabled;
     let one_bar = h.one_bar;
     let mut changed = Vec::new();
-    for (id, now) in seen {
+    for (id, now, zoomed) in seen {
         // (the one-bar style: as if a window stood on every band, see `ThinHost::one_bar`)
         let now = now || one_bar;
         // (at info, and a dock the walk asked about but that has no thin state of its own at warn: on a second monitor the thin dock and
@@ -503,6 +513,14 @@ fn apply_maximized(seen: Vec<(MonId, bool)>, cx: &mut App) -> bool {
             }
             log::info!("dock: a window on the band is {} on the monitor of dock {}", if now { "there" } else { "gone" }, id.0);
             changed.push(id);
+        }
+        // (the bar's switch: a window only docked to the band is not a maximised one)
+        if m.model.inputs.zoomed != zoomed {
+            m.model.inputs.zoomed = zoomed;
+            log::info!("dock: a maximised window is {} on the monitor of dock {}", if zoomed { "there" } else { "gone" }, id.0);
+            if !changed.contains(&id) {
+                changed.push(id);
+            }
         }
     }
     if !changed.is_empty() || was_initial {

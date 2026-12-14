@@ -87,6 +87,8 @@ pub struct Prefs {
     pub maximized_backdrop: crate::settings::DockMaximizedBackdrop,
     /// Keep the chosen backdrop strip active even without a maximised window (issue 984).
     pub backdrop_always: bool,
+    /// Step the strip back while a window is maximised, and keep it up the rest of the time.
+    pub hide_maximized: bool,
     pub position: DockEdge,
     /// The weather city, trimmed. Empty: no weather from a city.
     pub city: String,
@@ -134,6 +136,7 @@ impl Prefs {
             reserve: s.dock_reserve,
             maximized_backdrop: s.dock_maximized_backdrop,
             backdrop_always: s.dock_backdrop_always,
+            hide_maximized: s.dock_backdrop_hide_maximized,
             position: s.dock_position.edge(),
             city: s.dock_weather_city.trim().to_string(),
             location: s.dock_weather_location,
@@ -1093,7 +1096,8 @@ pub(super) fn backdrop_inputs(cx: &App) -> Option<Vec<super::band_backdrop::MonI
         crate::settings::DockMaximizedBackdrop::Solid => rf_win::dock::band_backdrop::Style::Solid,
     };
     let always = host.prefs.backdrop_always;
-    let read_pending = !always && super::thin::is_read_pending(cx);
+    let hide_maximized = host.prefs.hide_maximized;
+    let read_pending = (!always || hide_maximized) && super::thin::is_read_pending(cx);
     let dark = cx.try_global::<Env>().is_none_or(|e| e.dark);
     let edge = host.prefs.position;
     let glass_avail = crate::settings::glass_available();
@@ -1113,8 +1117,10 @@ pub(super) fn backdrop_inputs(cx: &App) -> Option<Vec<super::band_backdrop::MonI
             let unit = rf_win::dock::size::unit(scale, size);
             let fallback = rf_win::dock::thin::reserved_thickness(unit, super::thin::band_is_thin_on(d.id, cx));
             let band = rf_win::dock::band_backdrop::band_rect(area, mon.work, edge, fallback);
-            let maximized = !always && super::thin::is_maximized_on(d.id, cx);
-            let wanted = rf_win::dock::band_backdrop::wanted(host.prefs.reserve, host.prefs.autohide, d.fullscreen, d.tucked, maximized, always);
+            let maximized = (!always || hide_maximized) && super::thin::is_maximized_on(d.id, cx);
+            // (the switch hides the bar for a MAXIMISED window, not for one merely snapped to the band)
+            let stands = if hide_maximized { super::thin::is_zoomed_on(d.id, cx) } else { maximized };
+            let wanted = rf_win::dock::band_backdrop::wanted(host.prefs.reserve, host.prefs.autohide, d.fullscreen, d.tucked, stands, always, hide_maximized);
             let rest_side = |kind: Kind| {
                 let g = d.geo?.glass(kind);
                 Some(layout::edge_axes(lowered_rect(layout::edge_axes(g, edge), d.side_drop), edge))
@@ -2115,8 +2121,28 @@ fn wake_glass_poll(cx: &mut App) {
 /// (PR 1423); both from a task of the message loop, as every glass call here is made (see the module docs: letting go of the glass
 /// engine and attaching it again restyle the window, and inside an update of the app GPUI could not take the messages that brings).
 fn apply_opaque(cx: &mut App) {
+    let Some(on) = cx.try_global::<Host>().map(|h| h.prefs.opaque) else { return };
+    set_plain(cx, on);
+}
+
+/// The islands go plain (no glass) while the bar's "hide when maximized" switch is on and a window is maximized: opaque, like the
+/// taskbar in TranslucentTB's normal mode, and glass again in the background. Called whenever that state may have changed.
+pub(super) fn sync_plain(cx: &mut App) {
+    let Some((opaque, hide, zoomed)) = cx.try_global::<Host>().map(|h| {
+        (h.prefs.opaque, h.prefs.hide_maximized, h.docks.iter().any(|d| super::thin::is_zoomed_on(d.id, cx)))
+    }) else {
+        return;
+    };
+    let on = opaque || (hide && zoomed);
+    if super::look::plain() == on {
+        return;
+    }
+    set_plain(cx, on);
+}
+
+/// Turns every island's glass off (plain) or back on; the windows paint again afterwards.
+fn set_plain(cx: &mut App, on: bool) {
     let Some(host) = cx.try_global::<Host>() else { return };
-    let on = host.prefs.opaque;
     super::look::set_plain(on);
     let glasses: Vec<Rc<RefCell<IslandGlass>>> = host.docks.iter().flat_map(|d| d.placed.iter().map(|p| p.glass.clone())).collect();
     cx.spawn(async move |cx| {
@@ -2974,7 +3000,7 @@ mod tests {
     }
 
     fn prefs(reserve: bool, city: &str) -> Prefs {
-        Prefs { reserve, maximized_backdrop: Default::default(), backdrop_always: false, position: rf_win::dock::layout::DockEdge::Bottom, city: city.into(), location: false, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, pins_left: false, apps_left: false, left_centre: None, side_tall: false, side_same: true, side_size: 100, status: Default::default(), search: Default::default(), start_main_only: false, autohide: false, opaque: false, window_titles: false, radius: 24, magnify: crate::settings::DockMagnify::Full }
+        Prefs { reserve, maximized_backdrop: Default::default(), backdrop_always: false, hide_maximized: false, position: rf_win::dock::layout::DockEdge::Bottom, city: city.into(), location: false, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, pins_left: false, apps_left: false, left_centre: None, side_tall: false, side_same: true, side_size: 100, status: Default::default(), search: Default::default(), start_main_only: false, autohide: false, opaque: false, window_titles: false, radius: 24, magnify: crate::settings::DockMagnify::Full }
     }
 
     #[test]
