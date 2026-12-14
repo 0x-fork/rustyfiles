@@ -1089,6 +1089,22 @@ pub fn main_windows(cx: &App) -> Vec<AnyWindowHandle> {
         .unwrap_or_default()
 }
 
+/// The browser windows that draw a transfer strip or card. A picker window draws neither.
+pub(crate) fn browser_windows(cx: &App) -> Vec<AnyWindowHandle> {
+    let open = cx.windows();
+    cx.try_global::<OpenWorkspaces>()
+        .map(|g| {
+            open.into_iter()
+                .filter(|w| {
+                    g.0.iter().any(|(h, ws)| {
+                        ws.upgrade().is_some_and(|ws| ws.read(cx).picker.is_none()) && w.window_id() == h.window_id()
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// The folders open in the tabs of rustyfiles' windows (not an Open / Save dialog's), each once, in the order of the windows and their
 /// tabs. Issue 226: the dialog offers them as tabs of its own, one click away.
 pub(crate) fn open_folders(cx: &App) -> Vec<PathBuf> {
