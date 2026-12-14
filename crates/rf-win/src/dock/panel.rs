@@ -408,19 +408,32 @@ pub fn client_origin_in_window(hwnd: isize) -> (i32, i32) {
 /// (`crate::window::bring_to_front`) so it gets the keyboard. `r` (device px, screen coordinates) is where the panel's CLIENT area
 /// goes, which is what `place` worked out and what is seen: a window rectangle that is `r` itself would put the visible panel
 /// inside the invisible frame, 8 px in on three sides, if the window has one.
+///
+/// A move onto a display of another scale changes the logical size the toolkit lays the panel out in, and the toolkit takes the
+/// rectangle Windows suggests for the move: the window's old size times the ratio of the two scales (issue 1842, the 2061 menus).
+/// The dock's menus are not islands, so `island_proc` does not put them back; this does, for every window shown through here,
+/// and asks the toolkit to read its bounds once more afterwards: a panel that was already open on one display and is moved to
+/// another (the clock's, pressed on the other island without closing) kept the logical size of the suggested rectangle and
+/// came out 0.8 of its width, its columns squeezed together though its window was the size asked for (issue 1842 again, on
+/// 1.2.2; the close-then-open path was fixed by #1850). The re-place is not left to whether `GetDpiForWindow` reports a
+/// change: that answers for the window, and the toolkit's own scale is the one the layout follows.
 pub fn show_at(hwnd: isize, r: Rect) -> bool {
-    use windows::Win32::UI::HiDpi::GetDpiForWindow;
     super::island::remember(hwnd, r);
     let h = HWND(hwnd as *mut _);
-    let before = unsafe { GetDpiForWindow(h) };
     let set = |outer: Rect| unsafe { SetWindowPos(h, Some(HWND_TOPMOST), outer.left, outer.top, outer.width().max(1), outer.height().max(1), SWP_NOACTIVATE | SWP_SHOWWINDOW).is_ok() };
     let placed = set(outer_for_client(r, frame_insets(hwnd)));
-    // A move onto a display of another scale makes Windows send WM_DPICHANGED during the call, and the toolkit takes the rectangle
-    // it suggests: the window's old size times the ratio of the two scales. The dock's menus are not islands, so `island_proc` does
-    // not put them back, and a menu opened first on a 100 % display after a 150 % one came out too large, the other way round cut off
-    // (issue 2061). Placed again, now at the new scale, the window gets the rectangle asked for (its frame measured again at that scale).
-    if placed && before != 0 && unsafe { GetDpiForWindow(h) } != before {
-        return set(outer_for_client(r, frame_insets(hwnd)));
+    if !placed {
+        return false;
+    }
+    // Placed again, now at the new scale, the window gets the rectangle asked for (its frame measured again at that scale), and
+    // the toolkit is asked to read its bounds once more, so the size it lays out in is the one the window now has.
+    set(outer_for_client(r, frame_insets(hwnd)));
+    // `WM_USER + 11` is the toolkit's own "read your bounds again" (its `WM_GPUI_REPLAY_BOUNDS`, events.rs): it re-reads the
+    // client rectangle and tells the app the size again at the scale the window is at now. A plain post, like the toolkit's own
+    // replay at the end of a task; a window that is not the toolkit's ignores it.
+    const WM_GPUI_REPLAY_BOUNDS: u32 = 0x0400 + 11;
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(h), WM_GPUI_REPLAY_BOUNDS, windows::Win32::Foundation::WPARAM(0), windows::Win32::Foundation::LPARAM(0));
     }
     placed
 }
@@ -709,6 +722,48 @@ mod tests {
         assert_eq!(outer_for_client(want, [0; 4]), want);
         // a reading that puts the client area outside its window is no frame
         assert_eq!(insets_from(window, (90, 190), (700, 800)), [0; 4]);
+    }
+
+    /// A REAL WINDOW, never shown, whose own procedure takes the rectangle Windows suggests for a move onto a display of another scale
+    /// (the old size times the ratio of the two scales, as the toolkit's does): `show_at` puts it where the dock worked out. A panel
+    /// that was already open on a 125 % display and is moved to a 100 % one came out squeezed sideways anyway (issue 1842).
+    #[test]
+    fn a_panel_moved_to_a_display_of_another_scale_keeps_the_rectangle_it_was_asked_for() {
+        use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_WNDPROC, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowLongPtrW, WINDOW_EX_STYLE, WM_DPICHANGED, WS_CAPTION,
+            WS_CLIPCHILDREN,
+        };
+        use windows::core::w;
+
+        /// What a window's own procedure does with `WM_DPICHANGED`: take the suggested rectangle.
+        unsafe extern "system" fn takes_the_suggestion(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+            if msg == WM_DPICHANGED {
+                let suggested = unsafe { *(lp.0 as *const RECT) };
+                unsafe { SetWindowPos(hwnd, None, suggested.left, suggested.top, suggested.right - suggested.left, suggested.bottom - suggested.top, SWP_NOZORDER | SWP_NOACTIVATE) }
+                    .expect("taken");
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+        }
+
+        let h = unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!(""), WS_CAPTION | WS_CLIPCHILDREN, 300, 200, 425, 730, None, None, None, None) }.expect("a hidden window");
+        let key = h.0 as isize;
+        let before = unsafe { SetWindowLongPtrW(h, GWLP_WNDPROC, takes_the_suggestion as *const () as isize) };
+        assert_ne!(before, 0, "the window had a procedure of its own to ask");
+        // a panel's window has no frame (`island::make_popup` in the app): its client area is its whole window, so what
+        // `show_at` asks for is what `rect` reads back
+        crate::dock::island::make_popup(key).expect("the window exists");
+        // the clock panel opened on a 125 % display: 340 logical px there is 425 device px across, 584 there is 730
+        let on_primary = Rect::from_xywh(1800, 700, 425, 730);
+        assert!(show_at(key, on_primary), "the window was shown where it was asked");
+        assert_eq!(crate::dock::island::rect(key), Some(on_primary));
+        // the same panel moved to a 100 % display while it stays open: the dock asks for 340 x 584 there, and the move makes Windows
+        // suggest the old rectangle scaled by 96/120 (340 x 584, the first issue's numbers): the window keeps what it was asked for
+        let on_secondary = Rect::from_xywh(3000, 400, 340, 584);
+        assert!(show_at(key, on_secondary), "the window was shown where it was asked");
+        assert_eq!(crate::dock::island::rect(key), Some(on_secondary), "the panel keeps the rectangle its columns were laid out for");
+        unsafe { DestroyWindow(h) }.expect("destroyed");
     }
 
     #[test]
