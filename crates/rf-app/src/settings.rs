@@ -1684,6 +1684,8 @@ pub struct Settings {
     pub dock_hide_recycle_bin: bool,
     /// The middle island without the Downloads folder (off by default).
     pub dock_hide_downloads: bool,
+    /// Task Manager shown in the middle island beside the places (off).
+    pub dock_show_task_manager: bool,
     /// A line between the pinned apps and the running ones that are not pinned (off; the same request).
     pub dock_running_divider: bool,
     /// In our Alt+Tab switcher the card under the pointer becomes the selection, and letting go of Alt goes to it (off: the pointer
@@ -2233,6 +2235,7 @@ impl Default for Settings {
             dock_hide_places: false,
             dock_hide_recycle_bin: false,
             dock_hide_downloads: false,
+            dock_show_task_manager: false,
             dock_running_divider: false,
             dock_switcher_hover_selects: false,
             dock_switcher_glass: true,
@@ -3896,11 +3899,13 @@ dock_own_notifications = 3
         assert_eq!(Settings::default().dock_position, DockPosition::Bottom);
         assert!(Settings::default().dock_start_icon.is_empty());
         assert!(Settings::parse_lenient("theme = \"dark\"\n").unwrap().dock_start_icon.is_empty());
-        let s = Settings { dock_enabled: true, dock_reserve: false, dock_window_titles: true, dock_bar_app_theme: true, dock_position: DockPosition::Right, dock_weather_city: "Erzincan".into(), dock_start_icon: "custom-start.png".into(), ..Default::default() };
+        let s = Settings { dock_enabled: true, dock_reserve: false, dock_show_task_manager: true, dock_window_titles: true, dock_bar_app_theme: true, dock_position: DockPosition::Right, dock_weather_city: "Erzincan".into(), dock_start_icon: "custom-start.png".into(), ..Default::default() };
         let text = toml::to_string_pretty(&s).unwrap();
         let back = Settings::parse_lenient(&text).unwrap();
         assert!(back.dock_enabled);
         assert!(!back.dock_reserve);
+        assert!(back.dock_show_task_manager);
+        assert!(!Settings::default().dock_show_task_manager);
         assert!(back.dock_window_titles);
         assert!(back.dock_bar_app_theme);
         assert_eq!(back.dock_weather_city, "Erzincan");

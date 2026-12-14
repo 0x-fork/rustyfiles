@@ -2645,6 +2645,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Orta adanın sonundaki Geri Dönüşüm Kutusu simgesi gösterilmez.", "The Recycle Bin icon at the end of the middle island is not shown."),
     ("İndirilenler'i gizle", "Hide Downloads"),
     ("Orta adanın sonundaki İndirilenler simgesi gösterilmez.", "The Downloads icon at the end of the middle island is not shown."),
+    ("Görev Yöneticisi'ni dock'ta göster", "Show Task Manager in the Dock"),
+    ("Orta adanın sonuna bir Görev Yöneticisi simgesi eklenir.", "A Task Manager icon is added to the end of the middle island."),
     ("Sabitlenenlerle çalışanlar arasında ayırıcı", "Divider between pinned and running apps"),
     // (issue 705: the Turkish is the maintainer's to give; until then the key is the English)
     ("Show the badges apps put on their taskbar buttons", "Show the badges apps put on their taskbar buttons"),

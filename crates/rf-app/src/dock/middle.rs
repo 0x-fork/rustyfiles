@@ -174,7 +174,7 @@ pub struct MiddleIsland {
     /// the order.
     last_groups: Vec<(String, Vec<Task>)>,
     /// The Settings › Dock choices the items were last shaped with (see `model::shape`).
-    last_shape: Option<(bool, bool, bool, String)>,
+    last_shape: Option<(bool, bool, bool, String, bool)>,
     last_foreground: isize,
     /// The item a button went down on and where (window units): it becomes a drag when the pointer moves sideways far enough.
     press_at: Option<(usize, f32, f32)>,
@@ -288,7 +288,7 @@ impl MiddleIsland {
         super::own_pins::register(cx.entity().downgrade(), cx);
         // the island's shape follows Settings › Dock (places, ignored apps, the line) at once, not at the next change of the windows
         cx.observe_global::<Settings>(|me: &mut Self, cx| {
-            let shape = cx.try_global::<Settings>().map(|s| (s.dock_hide_recycle_bin, s.dock_hide_downloads, s.dock_running_divider, s.dock_ignored_apps.clone()));
+            let shape = cx.try_global::<Settings>().map(|s| (s.dock_hide_recycle_bin, s.dock_hide_downloads, s.dock_running_divider, s.dock_ignored_apps.clone(), s.dock_show_task_manager));
             if shape != me.last_shape {
                 me.last_shape = shape;
                 let (groups, foreground) = (me.last_groups.clone(), me.last_foreground);
@@ -309,7 +309,7 @@ impl MiddleIsland {
         let mut initial = model::merge(&[], Vec::new(), 0);
         if let Some(s) = cx.try_global::<Settings>() {
             let hidden = model::HiddenPlaces { recycle_bin: s.dock_hide_recycle_bin, downloads: s.dock_hide_downloads };
-            initial = model::shape(initial, hidden, &s.dock_ignored_apps, s.dock_running_divider);
+            initial = model::shape(initial, hidden, &s.dock_ignored_apps, s.dock_running_divider, s.dock_show_task_manager);
         }
         me.items = initial;
         me.feel_keys = feel_keys(&me.items);
@@ -389,7 +389,7 @@ impl MiddleIsland {
         // what the user left out of the island or wants a line in (Settings › Dock)
         if let Some(s) = cx.try_global::<Settings>() {
             let hidden = model::HiddenPlaces { recycle_bin: s.dock_hide_recycle_bin, downloads: s.dock_hide_downloads };
-            items = model::shape(items, hidden, &s.dock_ignored_apps, s.dock_running_divider);
+            items = model::shape(items, hidden, &s.dock_ignored_apps, s.dock_running_divider, s.dock_show_task_manager);
         }
         // the pinned apps that are not running go to the left island when the setting says so (the home dock's only)
         let left = if self.mon.is_home() && cx.try_global::<Settings>().is_some_and(|s| s.dock_pins_left) { take_idle_pins(&mut items) } else { Vec::new() };
@@ -901,6 +901,7 @@ impl MiddleIsland {
             let spot = match place {
                 Place::RecycleBin => super::island_menu::Spot::RecycleBin,
                 Place::Downloads => super::island_menu::Spot::Downloads,
+                Place::TaskManager => super::island_menu::Spot::TaskManager,
             };
             super::island_menu::open(
                 super::island_menu::MenuRequest {
@@ -1367,6 +1368,7 @@ fn item_name(item: &DockItem) -> String {
         DockItem::App(a) => a.name.clone(),
         DockItem::Place(Place::RecycleBin) => t!("Geri dönüşüm kutusu").to_string(),
         DockItem::Place(Place::Downloads) => t!("İndirilenler").to_string(),
+        DockItem::Place(Place::TaskManager) => t!("Görev Yöneticisi").to_string(),
         DockItem::Separator => String::new(),
     }
 }
@@ -2322,6 +2324,7 @@ mod tests {
         assert!(item_icons(&DockItem::Separator).is_none());
         assert!(item_icons(&DockItem::Place(Place::RecycleBin)).is_some());
         assert!(item_icons(&DockItem::Place(Place::Downloads)).is_some());
+        assert!(item_icons(&DockItem::Place(Place::TaskManager)).is_some());
     }
 
     #[test]
