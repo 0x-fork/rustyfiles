@@ -564,6 +564,15 @@ struct DrawnWidths {
 
 /// The Name column's index for the column drag (the other columns are 0..11, see `col_widths`).
 const NAME_COL: usize = 11;
+/// The Location column's index for the column drag: in search results it stands where the Type column stands in a folder, but it
+/// keeps a width of its own (`ColumnPrefs::location_width`, issue 2417).
+const LOCATION_COL: usize = 12;
+
+/// The Location column's width now: the drag in progress wins, then the width the user dragged it to, then the automatic share of
+/// the free width. Pure.
+fn location_width_now(live: Option<f32>, stored: u16, automatic: f32) -> f32 {
+    live.or_else(|| (stored > 0).then(|| f32::from(stored))).unwrap_or(automatic)
+}
 
 /// Drag payload of a details-header column edge.
 #[derive(Clone)]
@@ -1123,6 +1132,8 @@ pub struct FolderView {
     photo_group: bool,
     /// The Name column's width while a divider is dragged (`NAME_COL`), before it is saved.
     name_live: Option<f32>,
+    /// The Location column's width while its divider is dragged (`LOCATION_COL`), before it is saved.
+    location_live: Option<f32>,
     /// How far the Details columns after Name are scrolled sideways, px (issues 342, 372: the columns that do not fit the pane are
     /// scrolled to, with the Name column standing still, rather than left out). Kept within `sideways_most` where it is used.
     h_off: f32,
@@ -1589,6 +1600,7 @@ impl FolderView {
             photo_aspect_gen: 0,
             photo_group: false,
             name_live: None,
+            location_live: None,
             h_off: 0.,
             hbar_track: std::rc::Rc::new(std::cell::Cell::new((0., 0.))),
             hbar_grab: std::rc::Rc::new(std::cell::Cell::new(0.)),
@@ -7132,9 +7144,9 @@ impl FolderView {
 
     fn type_col_w(&self, cx: &App) -> Pixels {
         if self.is_search() {
-            // location shares the free width with the name instead of squeezing it
+            // location shares the free width with the name instead of squeezing it, until the user drags its divider (issue 2417)
             let free = f32::from(self.content_width) - 150. - 100. - 40. - self.gutter();
-            px((free * 0.45).clamp(160., 460.))
+            px(location_width_now(self.location_live, self.col_prefs(cx).location_width, (free * 0.45).clamp(160., 460.)))
         } else {
             px(self.col_widths(cx)[2])
         }
@@ -8178,7 +8190,13 @@ impl FolderView {
                         if this.name_fixed(cx).is_none() {
                             this.name_live = Some(name);
                         }
-                        let cur = if ix == NAME_COL { name } else { this.col_widths(cx)[ix] };
+                        let cur = if ix == NAME_COL {
+                            name
+                        } else if ix == LOCATION_COL {
+                            f32::from(this.type_col_w(cx))
+                        } else {
+                            this.col_widths(cx)[ix]
+                        };
                         this.drag_room = (name, this.spare_width(cx));
                         this.col_drag = Some((ix, f32::from(ev.position.x), cur));
                     }),
@@ -8244,6 +8262,9 @@ impl FolderView {
                 if ix == NAME_COL {
                     let most = f32::from(this.content_width) - 20. - this.gutter() - 60.;
                     this.name_live = Some((sw + dx).clamp(120., most.max(120.)).round());
+                } else if ix == LOCATION_COL {
+                    this.location_live = Some((sw + dx).clamp(70., 1000.).round());
+                    this.col_dragged |= 1 << ix;
                 } else {
                     let mut w = this.col_widths(cx);
                     w[ix] = (sw + dx).clamp(70., 1000.).round();
@@ -8290,7 +8311,8 @@ impl FolderView {
                 if vis.kind {
                     // (in results from several folders this column is the folder, and it sorts by it)
                     let c = col("h-type", if search { t!("Konum") } else { t!("Tür") }, if search { SortKey::Path } else { SortKey::Type }, Some(drawn.kind), false, cx).relative();
-                    cells.push((ColKey::Kind, if search { c } else { c.child(handle(2, cx)) }));
+                    // (the Location column had no handle at all, so it alone could not be resized: issue 2417)
+                    cells.push((ColKey::Kind, c.child(handle(if search { LOCATION_COL } else { 2 }, cx))));
                 }
                 if vis.size {
                     let right = !cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
@@ -8382,6 +8404,7 @@ impl FolderView {
     /// the longest name, the others to their stock width, which for most of them is "as wide as the content" (`auto_cols.rs`).
     fn fit_all_cols(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.col_live = None;
+        self.location_live = None;
         self.col_dragged = 0;
         self.col_save_gen += 1;
         let d = crate::settings::ColumnPrefs::default();
@@ -8389,6 +8412,7 @@ impl FolderView {
             c.widths = d.widths;
             c.extra_widths = d.extra_widths;
             c.git_widths = d.git_widths;
+            c.location_width = d.location_width;
         });
         self.fit_name_col(window, cx);
     }
@@ -8399,6 +8423,13 @@ impl FolderView {
         self.col_live = None;
         self.col_dragged = 0;
         self.col_save_gen += 1;
+        if ix == LOCATION_COL {
+            // back to sharing the free width with the Name column
+            self.location_live = None;
+            self.update_cols(cx, |c| c.location_width = 0);
+            cx.notify();
+            return;
+        }
         let d = crate::settings::ColumnPrefs::default();
         let stock = match ix {
             0..=3 => d.widths[ix],
@@ -8423,6 +8454,11 @@ impl FolderView {
                 if let Some(n) = v.name_live.take() {
                     v.col_drag = None;
                     v.update_cols(cx, |c| c.name_width = n.round().clamp(120., 4000.) as u16);
+                }
+                if let Some(n) = v.location_live.take() {
+                    v.col_drag = None;
+                    v.col_dragged &= !(1 << LOCATION_COL);
+                    v.update_cols(cx, |c| c.location_width = n.round().clamp(70., 1000.) as u16);
                 }
                 if let Some(w) = v.col_live.take() {
                     v.col_drag = None;
@@ -10280,6 +10316,17 @@ mod tile_tests {
         let filtered = compute_view(&entries, &filter, by_mod, rf_core::SortThen::NONE, GroupBy::None, None);
         let names: Vec<&str> = filtered.visible.iter().map(|&i| &*entries[i as usize].name).collect();
         assert_eq!(names, ["IMG_0001.jpg", "IMG_0002.jpg"]);
+    }
+
+    #[test]
+    fn the_location_column_keeps_the_width_it_was_dragged_to() {
+        use super::location_width_now;
+        // issue 2417: no drag yet, so the automatic share of the free width holds
+        assert_eq!(location_width_now(None, 0, 300.), 300.);
+        // a width the user dragged it to holds over the automatic share
+        assert_eq!(location_width_now(None, 420, 300.), 420.);
+        // while the divider is in the hand the live width wins over both
+        assert_eq!(location_width_now(Some(250.), 420, 300.), 250.);
     }
 
     #[test]
