@@ -9631,6 +9631,79 @@ impl FolderView {
         true
     }
 
+    /// Context menu for right-clicking empty space on the Home page (issue 2603).
+    fn show_home_context_menu(&mut self, pos: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::fluent_menu::{Item, Menu, MenuIcon};
+
+        let me = cx.entity().downgrade();
+        let home_hidden = cx.global::<crate::settings::Settings>().home_hidden.clone();
+        let mut items = Vec::new();
+
+        {
+            let me = me.clone();
+            items.push(
+                Item::action(t!("Yenile"), MenuIcon::Lucide(L::RotateCw), move |_, cx| {
+                    let _ = me.update(cx, |v, cx| v.refresh(cx));
+                })
+                .hint("F5"),
+            );
+        }
+
+        if !self.picking {
+            items.push(Item::Separator);
+            items.push(
+                Item::action(t!("Yeni sekme"), MenuIcon::Lucide(L::Plus), move |window, cx| {
+                    window.dispatch_action(Box::new(crate::actions::NewTab), cx);
+                })
+                .hint("Ctrl+T"),
+            );
+            items.push(
+                Item::action(t!("Yeni pencere"), MenuIcon::Lucide(L::AppWindow), move |window, cx| {
+                    window.dispatch_action(Box::new(crate::actions::NewWindow), cx);
+                })
+                .hint("Ctrl+N"),
+            );
+        }
+
+        const SECTIONS: [(&str, &str); 6] = [
+            ("quick", "Hızlı Erişim"),
+            ("drives", "Sürücüler"),
+            ("devices", "Cihazlar"),
+            ("network", "Ağ konumları"),
+            ("tags", "Etiketler"),
+            ("recent", "Son kullanılanlar"),
+        ];
+        let section_items: Vec<Item> = SECTIONS
+            .iter()
+            .map(|&(key, label)| {
+                let on = !home_hidden.iter().any(|h| h == key);
+                Item::action(crate::i18n::t(label), MenuIcon::None, move |_, cx| {
+                    crate::settings::update(cx, |s| {
+                        s.home_hidden.retain(|h| h != key);
+                        if on {
+                            s.home_hidden.push(key.to_string());
+                        }
+                    });
+                })
+                .checked(on)
+            })
+            .collect();
+
+        items.push(Item::Separator);
+        items.push(Item::sub(t!("Ana sayfa bölümleri"), MenuIcon::Lucide(L::House), section_items));
+
+        if !self.picking {
+            items.push(
+                Item::action(t!("Ayarlar"), MenuIcon::Lucide(L::Settings), move |window, cx| {
+                    window.dispatch_action(Box::new(crate::actions::GoSettings), cx);
+                })
+                .hint("Ctrl+,"),
+            );
+        }
+
+        crate::fluent_menu::show(Menu { quick: Vec::new(), items }, pos, window, cx);
+    }
+
     fn render_home(&mut self, p: &Palette, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let places = self.places.read(cx);
         let pinned = places.pinned.clone();
@@ -10173,6 +10246,13 @@ impl FolderView {
             .size_full()
             .relative()
             .overflow_y_scroll()
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.show_home_context_menu(ev.position, window, cx);
+                }),
+            )
             .child(width_probe)
             .child(
                 v_flex()
