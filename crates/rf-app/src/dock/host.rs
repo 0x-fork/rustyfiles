@@ -449,13 +449,17 @@ impl Host {
         let Some((mon, area)) = self.area_of(dock) else { return dock.content };
         let unit = rf_win::dock::size::unit(mon.scale(), fitted_factor(self.prefs.size, &mon, self.prefs.position)).max(0.01);
         let side_unit = rf_win::dock::size::unit(mon.scale(), fitted_side_factor(&self.prefs, &mon)).max(0.01);
+        // (on the right edge the side islands stand, and are measured along it: issue 2192)
+        let vertical = self.prefs.position == DockEdge::Right;
+        let (left_field, right_with_bell) = plan::secondary_lengths(vertical, Search::Field, self.clock_width, true);
+        let (left_button, _) = plan::secondary_lengths(vertical, Search::Button, self.clock_width, true);
         monitors::content(
             false,
             &Wants {
                 area: layout::edge_axes(area, self.prefs.position).width() as f32 / side_unit,
-                left_field: plan::left_width_secondary(Search::Field),
-                left_button: plan::left_width_secondary(Search::Button),
-                right_with_bell: plan::right_width_secondary(self.clock_width, true),
+                left_field,
+                left_button,
+                right_with_bell,
                 middle: dock.widths.middle * (unit / side_unit),
             },
         )
@@ -1610,8 +1614,7 @@ fn open_dock(d: &monitors::Display, cx: &mut App) {
     };
     dock.content = host.content_of(&dock);
     // (the islands are as wide as their content says: the search as a button on a narrow monitor, no bell when it has gone)
-    dock.widths.left = plan::left_width_secondary(dock.content.search);
-    dock.widths.right = plan::right_width_secondary(plan::clock_width(&lines), dock.content.bell);
+    (dock.widths.left, dock.widths.right) = plan::secondary_lengths(host.prefs.position == DockEdge::Right, dock.content.search, plan::clock_width(&lines), dock.content.bell);
     let Some(geo) = host.compute_geo(&dock) else { return };
     let scale = d.info.scale();
     dock.geo = Some(geo);
