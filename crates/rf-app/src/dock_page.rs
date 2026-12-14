@@ -217,7 +217,7 @@ pub(crate) fn entries() -> Vec<Entry> {
             dock,
             L::PanelBottom,
             t!("Dock tarzı"),
-            Some(t!("Tek çubukta üç ada, ekranın tüm genişliğinde tek bir çubukta birleşir: yalnızca bir pencere büyütülmüşken ya da her zaman. Çubuğun görünüşü \"Büyütülmüş pencerede dock arka planı\" seçiminden gelir. \"Pencereler dock'un altına girmesin\" açıkken çalışır; tam ekranda ve otomatik gizlenince yine gizlenir.")),
+            Some(t!("Tek çubukta üç ada, ekranın tüm genişliğinde tek bir çubukta birleşir: yalnızca bir pencere büyütülmüşken ya da her zaman. Çubuğun görünüşü \"Büyütülmüş pencerede dock arka planı\" seçiminden gelir. Tek çubuk seçilince \"Pencereler dock'un altına girmesin\" açılır ve dock'un otomatik gizlenmesi kapanır: çubuk ikisini de ister. Tam ekranda gizlenir.")),
             Control::Pick(style_of, set_style, style_choices),
         ),
         e(
@@ -967,9 +967,21 @@ fn set_style(s: &mut Settings, v: u8) {
             if !s.dock_maximized_backdrop.is_on() {
                 s.dock_maximized_backdrop = DockMaximizedBackdrop::MergeBar;
             }
+            needs_for_one_bar(s);
         }
-        _ => s.set_dock_backdrop_always(true),
+        _ => {
+            s.set_dock_backdrop_always(true);
+            needs_for_one_bar(s);
+        }
     }
+}
+
+/// One bar is only drawn while windows stop above the Dock and the Dock does not hide itself (`band_backdrop::wanted`). Picking it
+/// with either set the other way showed nothing at all, and nothing said why (a user on Discord, 2026-12-14, with auto-hide on: "not a
+/// single combination of the settings did anything"): the choice sets both.
+fn needs_for_one_bar(s: &mut Settings) {
+    s.dock_reserve = true;
+    s.dock_autohide = false;
 }
 
 /// The Dock's three styles, as [`style_of`] numbers them.
@@ -1345,7 +1357,8 @@ mod tests {
             let changed: Vec<&String> = all.into_iter().filter(|k| before.get(*k) != after.get(*k)).collect();
             // (the Dock's style is made of two fields, see `style_of`: its control may write either)
             if e.field == "dock_backdrop_always" {
-                assert!(!changed.is_empty() && changed.iter().all(|k| *k == "dock_backdrop_always" || *k == "dock_maximized_backdrop"), "the style changed {changed:?}");
+                let its_own = ["dock_backdrop_always", "dock_maximized_backdrop", "dock_reserve", "dock_autohide"];
+                assert!(!changed.is_empty() && changed.iter().all(|k| its_own.contains(&k.as_str())), "the style changed {changed:?}");
                 continue;
             }
             assert_eq!(changed.len(), 1, "{} changed {changed:?}", e.field);
