@@ -19197,5 +19197,17 @@
   "key": "Tek çubukta üç ada, ekranın tüm genişliğinde tek bir çubukta birleşir: yalnızca bir pencere büyütülmüşken ya da her zaman. Çubuğun görünüşü \"Büyütülmüş pencerede dock arka planı\" seçiminden gelir. \"Pencereler dock'un altına girmesin\" açıkken çalışır; tam ekranda ve otomatik gizlenince yine gizlenir.",
   "tr": "Tek çubukta üç ada, ekranın tüm genişliğinde tek bir çubukta birleşir: yalnızca bir pencere büyütülmüşken ya da her zaman. Çubuğun görünüşü \"Büyütülmüş pencerede dock arka planı\" seçiminden gelir. \"Pencereler dock'un altına girmesin\" açıkken çalışır; tam ekranda ve otomatik gizlenince yine gizlenir.",
   "en": "With one bar, the three islands join into one bar across the whole screen: only while a window is maximized, or always. How the bar looks comes from \"Dock backdrop when maximized\". It works while \"Keep windows from going under the dock\" is on, and still hides in full screen and when auto-hidden."
+ },
+ {
+  "id": "e30fefd3",
+  "key": "Görev Yöneticisi'ni dock'ta göster",
+  "tr": "Görev Yöneticisi'ni dock'ta göster",
+  "en": "Show Task Manager in the Dock"
+ },
+ {
+  "id": "67d4e73d",
+  "key": "Orta adanın sonuna bir Görev Yöneticisi simgesi eklenir.",
+  "tr": "Orta adanın sonuna bir Görev Yöneticisi simgesi eklenir.",
+  "en": "A Task Manager icon is added to the end of the middle island."
  }
 ]
