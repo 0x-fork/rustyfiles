@@ -186,8 +186,8 @@ impl DesktopView {
         });
     }
 
-    /// Alt+Enter. The window can rename and change attributes, so it opens LOCKED (everything shown, nothing applied) whenever
-    /// changing these files is not allowed: in the read-only preview, and for Public Desktop items.
+    /// Alt+Enter. The window can rename and change attributes, so it opens locked whenever changing these files is not allowed.
+    /// The preview locks every edit. A Public Desktop item locks the file alone and its Compatibility settings still save.
     pub(super) fn properties(&mut self, cx: &mut Context<Self>) {
         let ids = self.selection_ids();
         // a system icon has its own Properties (System for This PC, the bin's settings for the Recycle Bin ...), not the Desktop folder's
@@ -197,7 +197,11 @@ impl DesktopView {
             return self.virtual_properties(k, cx);
         }
         let origins: Vec<Origin> = ids.iter().map(|i| self.item(i).map_or(Origin::Public, |it| it.origin)).collect();
-        let locked = policy::change_items(self.read_only(), &origins).is_err();
+        let locked = match policy::change_items(self.read_only(), &origins) {
+            Ok(()) => crate::properties_view::Lock::Open,
+            Err(policy::Refusal::NotYours) => crate::properties_view::Lock::Shared,
+            Err(_) => crate::properties_view::Lock::ReadOnly,
+        };
         let mut paths = self.paths_of(&ids);
         if paths.is_empty() {
             paths.extend(self.backend.as_ref().and_then(|b| b.target_dir()));
