@@ -910,13 +910,17 @@ impl FolderView {
         // Git (Files: initialize / clone from the folder background)
         if !self.is_search() && !crate::archive_view::is_browsable_path(dir) && mp.git_menu {
             let mut git_items = Vec::new();
+            // (inside a repository there is nothing to start and nothing to clone into: issue 1923 found "Clone repository" offered
+            // in a folder that is already one; the submenu then only shows when it has something to offer)
             if self.git.is_none() {
                 let (m, d) = (me.clone(), dir.to_path_buf());
                 git_items.push(Item::action(t!("Git deposu başlat"), icon(L::GitBranchPlus), move |_, cx| crate::git_ui::init_repo(m.clone(), d.clone(), cx)));
+                let (m, d) = (me.clone(), dir.to_path_buf());
+                git_items.push(Item::action(t!("Depoyu klonla…"), icon(L::GitFork), move |w, cx| crate::git_ui::clone_dialog(m.clone(), d.clone(), w, cx)));
             }
-            let (m, d) = (me.clone(), dir.to_path_buf());
-            git_items.push(Item::action(t!("Depoyu klonla…"), icon(L::GitFork), move |w, cx| crate::git_ui::clone_dialog(m.clone(), d.clone(), w, cx)));
-            v.push(Item::sub("Git", icon(L::GitBranch), git_items));
+            if !git_items.is_empty() {
+                v.push(Item::sub("Git", icon(L::GitBranch), git_items));
+            }
         }
         v.push(Item::Separator);
         v.push(Item::Sub { hint: None, mnemonic: None, label: t!("Diğer seçenekleri göster").into(), icon: icon(L::Ellipsis), items: Sub::Pending { key: "more", fallback: None }, click: None });
